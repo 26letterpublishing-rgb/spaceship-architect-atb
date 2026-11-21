@@ -80,10 +80,7 @@ body .map-focus{position:fixed!important;inset:10px!important;margin:0!important
 .ship-navigation-dialog .ship-confirm-map>.ship-move-confirm[hidden]{display:none!important}
 .ship-navigation-dialog .ship-confirm-map>.ship-move-confirm:focus-visible{outline:3px solid #d19aff;outline-offset:2px}
 
-/* Ship callouts follow the existing marker transform without intercepting input. */
-[data-space-canvas][data-ship-callouts="false"] [data-ship-callout]{display:none}
-
-.space-map:has([data-ship-callouts-toggle])>header{right:50%;transform:translateX(50%);white-space:nowrap}
+.space-map:has(> [data-space-editable="false"])>header{right:50%;transform:translateX(50%);white-space:nowrap}
 .space-map-dialog .space-map>header{right:10px;transform:none}
 
 /* Shared interior and starmap switches use one existing visual definition. */

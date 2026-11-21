@@ -41,5 +41,48 @@
  }
  window.addEventListener('message',event=>{if(event.origin!==location.origin||event.source!==window.parent||event.data?.type!=='sa-explore-visibility')return;if(!event.data.active)clearDeathDisplay();else if(deathSnapshot)zeroHp(deathSnapshot);});
  window.addEventListener('pagehide',clearDeathDisplay);
- window.SACharacterLifecycle={collectContacts,update,zeroHp};
+ let deathViewerToken=null,claimInFlight=false,waitingForVisibility=null;
+ window.addEventListener('visibilitychange',()=>{
+  if(document.hidden||!waitingForVisibility)return;
+  const resume=waitingForVisibility;
+  waitingForVisibility=null;
+  resume();
+ });
+ function showConfirmedDeath(name){
+  const banner=document.createElement('div');
+  banner.className='combat-victory-banner combat-confirmed-death-banner';
+  banner.setAttribute('role','status');
+  banner.setAttribute('popover','manual');
+  const stone=document.createElement('span');
+  stone.setAttribute('aria-hidden','true');
+  stone.textContent='🪦';
+  const title=document.createElement('strong');
+  title.textContent='RIP '+name;
+  banner.append(stone,title);
+  document.body.append(banner);
+  banner.showPopover?.();
+  setTimeout(()=>banner.remove(),6000);
+ }
+ async function confirmedDeath(state,token){
+  deathViewerToken=state.role==='viewer'?token:null;
+  const noticeId=state.pendingDeathNoticeId;
+  if(!deathViewerToken||!noticeId||claimInFlight||window.frameElement?.hidden)return;
+  if(document.hidden){
+   waitingForVisibility=()=>{if(deathViewerToken===token)confirmedDeath(state,token);};
+   return;
+  }
+  claimInFlight=true;
+  try{
+   const response=await fetch('/api/campaign/character/death-notice',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:state.code,token,noticeId})});
+   if(!response.ok)return;
+   const {notice}=await response.json();
+   if(notice?.id===noticeId && deathViewerToken===token){
+    const show=()=>{if(deathViewerToken===token)showConfirmedDeath(notice.name);};
+    if(document.hidden)waitingForVisibility=show;
+    else show();
+   }
+  }catch{/* A later campaign update can retry an outstanding notice. */}
+  finally{claimInFlight=false;}
+ }
+ window.SACharacterLifecycle={collectContacts,update,zeroHp,confirmedDeath};
 }());

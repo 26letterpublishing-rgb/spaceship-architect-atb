@@ -61,6 +61,13 @@
   weaponOptionsWrap.addEventListener('change',updateAttackPreview);
   const destinationWrap=document.createElement('label');destinationWrap.hidden=true;destinationWrap.textContent='Ground zero (map square)';
   const destinationSelect=document.createElement('select');destinationWrap.append(destinationSelect);targetWrap?.after(destinationWrap);
+  const chooseDoor = document.createElement('button');
+  chooseDoor.type = 'button';
+  chooseDoor.textContent = 'Choose door on map';
+  chooseDoor.hidden = true;
+  targetWrap?.after(chooseDoor);
+  let pickedDoor = null;
+  let doorPicker = null;
 
   const heldReadouts = [...document.querySelectorAll("#heldWeaponReadout, [data-held-weapon-readout]")];
   for (const station of document.querySelectorAll('[data-combat-action="vehicle"]')) {
@@ -213,7 +220,7 @@
     options.push(...(currentState?.units || [])
       .filter((entry) => (includeSelf || entry.id !== currentUnit?.id) && !entry.defeatedAt && sameCombatLocation(currentUnit, entry) && (!(['melee','calledShot'].includes(pendingKind)&&actionWeapon()?.category==='melee') || window.SACombatRules.meleeTargetAllowed(currentState,currentUnit,entry,actionWeapon())) && (!['fire','calledShot','melee','wrestle','throwItem'].includes(pendingKind)||window.SACombatArena.canTarget(currentState,currentUnit,entry)))
       .map((entry) => `<option value="${esc(entry.id)}">${esc(entry.characterName)} (${entry.team === "pc" ? "PC" : entry.allyNpc ? "ALLY NPC" : "NPC"})</option>`));
-    if(['fire','melee','calledShot'].includes(pendingKind))options.push(...(window.SAShipDoors?.targets(currentState,currentUnit,pendingKind==='melee')||[]).map(d=>`<option value="${esc(d.id)}">${esc(d.characterName)}</option>`));
+    if (pickedDoor) options.push(`<option value="${esc(pickedDoor.id)}">${esc(doorLabel(pickedDoor))}</option>`);
     if(['fire','calledShot'].includes(pendingKind)&&held()?.weaponId==='hull-bore')options.push(...window.SACombatArena.wallTargets(currentState,currentUnit).map(w=>'<option value="'+esc(w.id)+'">'+esc(w.characterName)+'</option>'));
     return options.join("") || '<option value="">No other combatants available</option>';
   }
@@ -301,14 +308,14 @@
   }
 
   function attackDistance() {
-    const door=window.SAShipDoors?.targets(currentState,currentUnit,pendingKind==='melee').find(d=>d.id===target.value);
+    const door = pickedDoor?.id === target.value ? pickedDoor : null;
     return door?.distance ?? window.SACombatRules?.mappedDistance(currentState,currentUnit,selectedTargetUnit()) ?? (Number(distance.value)||0);
   }
-  function currentAttackPlan() {
+  function currentAttackPlan(atDistance = attackDistance()) {
     const current = actionWeapon();
     if (!current || !window.SACombatRules) return null;
     return window.SACombatRules.attackPlan(current, {
-      distance: attackDistance(),
+      distance: atDistance,
       charges: chargeCount(currentUnit, current),
       aimDice:current?.category === "ranged" ? currentUnit?.aim?.dice || [] : [],
       aimDie: current?.category === "ranged" ? Number(currentUnit?.aim?.aimDie) || 0 : 0,
@@ -323,9 +330,116 @@
     return `${amount >= 0 ? "+" : ""}${amount}`;
   }
 
+  function canChooseDoor() {
+    const weapon = actionWeapon();
+    return ['fire','calledShot','melee'].includes(pendingKind) &&
+      (currentUnit?.location?.starshipId || currentUnit?.location?.arenaId === 'surface') &&
+      ['ranged','melee'].includes(weapon?.category) && (pendingKind !== 'fire' || weapon.category === 'ranged') &&
+      !['hull-bore','bore-launcher','mine-launcher'].includes(weapon.weaponId);
+  }
+
+  function eligibleDoors() {
+    if (!matchesTurn(pendingTurn) || !canChooseDoor()) return [];
+    const weapon = actionWeapon(), arena = window.SACombatArena, location = currentUnit.location;
+    const doors = window.SAShipDoors.targets(currentState, currentUnit, weapon.category === 'melee');
+    if (!doors.length || window.SAPersonalAmmunition.remaining(weapon) === 0) return [];
+    const charges = chargeCount(currentUnit, weapon);
+    if (weapon.requiredCharge && charges < (weapon.id === 'homing-spike-pistol' ? 2 : 1)) return [];
+    const locked = ['homing-spike-pistol','skull-bore'].includes(weapon.weaponId) && charges > 0;
+    const mapId = location.arenaId === 'surface' ? 'surface' : location.starshipId;
+    const visibility = window.SAArenaUI.doorPickerVisibility(currentState, mapId);
+    const visible = visibility ? new Set(visibility.visible) : null;
+    const grid = visible && arena.grid(currentState, location);
+    return doors.filter(door => {
+      if (locked && currentUnit.crosshairTargetId !== door.id) return false;
+      if (visible && !visible.has(grid.index(door.location))) {
+        if (!door.doorTarget.arenaId || !door.doorTarget.key.split(':').map(Number).some(
+          square => visible.has(square) && arena.sight(grid, currentUnit.location.square, square))) return false;
+      }
+      return window.SAPersonalAmmunition.canTarget(weapon, door) && currentAttackPlan(door.distance)?.allowed;
+    });
+  }
+
+  function doorLabel(door) {
+    const ship = currentState.starships?.find(record => record.id === door.doorTarget.shipId);
+    const width = ship ? window.SAShipMap.gridColumns(ship) : currentState.arena.width;
+    const cells = door.doorTarget.key.split(':').map(Number).map(n => `R${Math.floor(n / width) + 1} C${n % width + 1}`);
+    return `Door between ${cells.join(' and ')} · ${door.distance} ${door.distance === 1 ? 'unit' : 'units'}`;
+  }
+
+  function refreshDoorPicker(doors) {
+    const location = currentUnit.location || {};
+    const surface = location.arenaId === 'surface' && Boolean(currentState.arena);
+    const ship = currentState.starships?.find(record => record.id === location.starshipId);
+    const visibility = window.SAArenaUI.doorPickerVisibility(currentState, surface ? 'surface' : ship?.id);
+    const key = JSON.stringify([doors.map(d => [d.id,d.distance]), location.square, visibility,
+      surface ? currentState.arena : [ship?.ship.gridCells, ship?.ship.placements, ship?.ship.doorStates, ship?.ship.doorDamage]]);
+    if (doorPicker.key === key) return;
+    doorPicker.key = key;
+    const byEdge = new Map(doors.map(d => [d.doorTarget.key, d]));
+    const offset = surface && {top:-currentState.arena.width, bottom:currentState.arena.width, left:-1, right:1};
+    const edges = (layout, square, isOpen) => window.SAShipMap.boundaryMarkup({
+      boundary(n, side) {
+        const edge = layout.boundary(n, side);
+        // The PC projection can contain a visible door while omitting the floor beyond it.
+        if (surface && edge.kind === 'wall') {
+          const key = window.SACombatArena.edgeKey(n, n + offset[side]);
+          if (byEdge.get(key)?.location.square === n) return {kind:'door', key};
+        }
+        return edge.kind === 'door' && !byEdge.has(edge.key) ? {kind:'none'} : edge;
+      }
+    }, square, {isOpen, doorAttributes: edge => ({'data-attack-door':byEdge.get(edge).id, 'data-door-key':edge})});
+    const map = doorPicker.querySelector('.attack-door-map');
+    map.innerHTML = !doors.length ? '' : surface
+      ? window.SAArenaUI.doorPickerMarkup(currentState.arena, edges, visibility)
+      : window.SACombatMap.doorPickerMarkup(ship, edges, visibility);
+    doorPicker.querySelector('p').textContent = doors.length
+      ? 'Choose a highlighted door. Your square is outlined in blue.'
+      : 'No visible doors can be targeted with this attack.';
+    for (const button of map.querySelectorAll('[data-attack-door]')) {
+      const key = button.dataset.doorKey, door = byEdge.get(key);
+      // Some internal doors are painted from both rooms, but represent one target.
+      if (!door) { button.remove(); continue; }
+      byEdge.delete(key);
+      const label = doorLabel(door);
+      button.title = label;
+      button.setAttribute('aria-label', label);
+      button.setAttribute('aria-pressed', String(button.dataset.attackDoor === target.value));
+    }
+    const origin = map.querySelector(`[data-inline-square="${location.square}"],[data-arena-cell="${location.square}"]`);
+    origin?.classList.add('attack-door-origin');
+    origin?.scrollIntoView({block:'nearest',inline:'nearest'});
+  }
+
+  chooseDoor.onclick = () => {
+    if (doorPicker || !matchesTurn(pendingTurn)) return;
+    const view = document.createElement('dialog');
+    view.className = 'attack-door-picker';
+    view.setAttribute('aria-label','Choose door on map');
+    view.innerHTML = '<h2>Choose door on map</h2><p role="status"></p><div class="attack-door-map"></div><button type="button" data-door-back>Cancel</button>';
+    doorPicker = view;
+    view.onclose = () => { if (doorPicker === view) doorPicker = null; view.remove(); };
+    view.onclick = event => {
+      if (event.target.closest('[data-door-back]')) { view.close(); return; }
+      const button = event.target.closest('[data-attack-door]');
+      if (!button) return;
+      const doors = eligibleDoors(), door = doors.find(d => d.id === button.dataset.attackDoor);
+      if (!door) { refreshDoorPicker(doors); return; }
+      pickedDoor = door;
+      target.innerHTML = targetOptions();
+      target.value = door.id;
+      error.textContent = '';
+      updateAttackPreview();
+      view.close();
+    };
+    document.body.append(view);
+    view.showModal();
+    refreshDoorPicker(eligibleDoors());
+  };
+
   function updateAttackPreview() {
     if (!attackWrap || attackWrap.hidden) return;
-    const door=window.SAShipDoors?.targets(currentState,currentUnit,pendingKind==='melee').find(d=>d.id===target.value);
+    const door = pickedDoor?.id === target.value ? pickedDoor : null;
     const mapped=window.SACombatRules?.mappedDistance(currentState,currentUnit,selectedTargetUnit());
     distance.disabled=Boolean(door)||mapped!==null&&mapped!==undefined;if(door)distance.value=String(Number(door.distance.toFixed(1)));else if(mapped!==null&&mapped!==undefined)distance.value=String(Number(mapped.toFixed(1)));
     note.textContent=door?'Stationary door: roll weapon damage. Three qualifying hits break it open: 40 damage for a Brig cell door, 10 for other doors.':configurations[pendingKind]?.note||'';
@@ -351,6 +465,8 @@
       formulaWarning;
   }
   function closeDialog() {
+    doorPicker?.close();
+    pickedDoor = null;
     pendingKind = "";
     pendingTurn = null;
     dialog?.classList.add("hidden");
@@ -379,6 +495,7 @@
     const config = configurations[kind];
     if (!config || !dialog || !currentUnit) return;
     pendingKind = kind;
+    pickedDoor = null;
     pendingTurn = { id: currentUnit.id, serial: currentUnit.turnSerial || 0, epoch: currentState.stateEpoch, room: currentState.roomCode };
     title.textContent = config.title;
     renderWeaponOptions();
@@ -390,6 +507,7 @@
       : "No weapon is currently held.";
     const crosshair=['homing-spike-pistol','skull-bore'].includes(current?.weaponId)&&['aim','charge'].includes(kind);
     targetWrap.hidden = !(config.target||crosshair);
+    chooseDoor.hidden = !canChooseDoor();
     target.innerHTML = (config.target||crosshair) ? targetOptions({ includeLocation: config.includeLocation, includeSelf: config.includeSelf }) : "";
     destinationWrap.hidden=kind!=='throwItem';
     if(kind==='throwItem'){
@@ -526,6 +644,15 @@
     const details = {};
     if (!targetWrap.hidden) {
       if (!target.value) { error.textContent = "Choose a valid target."; return; }
+      if (pickedDoor && target.value === pickedDoor.id) {
+        pickedDoor = eligibleDoors().find(door => door.id === target.value);
+        if (!pickedDoor) {
+          target.innerHTML = targetOptions();
+          target.selectedIndex = -1;
+          error.textContent = 'That door is no longer available. Choose a target again.';
+          return;
+        }
+      }
       details.targetId = target.value;
       if(pendingKind==='throwItem'&&target.value==='__location__')details.destination=window.SACombatArena.grid(currentState,currentUnit.location)?.location(Number(destinationSelect.value));
     }
@@ -592,6 +719,21 @@
   function renderControls({ mine, state, isMyTurn, hasPendingDelayRequest }) {
     currentState = state;
     currentUnit = mine;
+    if (doorPicker || pickedDoor) {
+      const doors = eligibleDoors();
+      if (doorPicker?.open) {
+        if (matchesTurn(pendingTurn)) refreshDoorPicker(doors);
+        else doorPicker.close();
+      }
+      if (pickedDoor) {
+        const selected = target.value;
+        pickedDoor = doors.find(d => d.id === pickedDoor.id);
+        const options = targetOptions();
+        if (target.innerHTML !== options) { target.innerHTML = options; target.value = selected; }
+        if (!target.value && matchesTurn(pendingTurn)) error.textContent = 'That door is no longer available. Choose a target again.';
+        updateAttackPreview();
+      }
+    }
     if (!dialog.classList.contains('hidden')) syncKitAvailability();
     if(!dialog.classList.contains('hidden')&&['melee','calledShot'].includes(pendingKind)&&actionWeapon()?.category==='melee'){
       const selected=target.value,options=targetOptions();

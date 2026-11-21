@@ -2439,13 +2439,15 @@ function receiveCampaignState(nextState) {
   const walkClockOffset=Number.isFinite(nextState.serverNow)?nextState.serverNow-Date.now():0;
   for(const record of nextState.starships||[])record.walkClockOffset=walkClockOffset;
   if(window.SARoomV03?.moveRoom(nextState))return;
-  if(nextState.interfaceVersion==='0.3'&&(!nextState.roomOpen||(campaignEditable&&nextState.role!=='gm'&&nextState.ownCharacterId!==campaignCharacterId))){campaignEditable=false;campaignDirty=false;location.href='room.html?campaign='+campaignCode;return;}
+  const awaitingMemorial=!CAMPAIGN_READ_ONLY_VIEW&&nextState.role==='viewer'&&nextState.pendingDeathNoticeId;
+  if(nextState.interfaceVersion==='0.3'&&(!nextState.roomOpen||awaitingMemorial||(campaignEditable&&nextState.role!=='gm'&&nextState.ownCharacterId!==campaignCharacterId))){campaignEditable=false;campaignDirty=false;location.href='room.html?campaign='+campaignCode;return;}
   dom.playerAtbFrame?.contentWindow?.postMessage({type:'sa-campaign-state',campaign:nextState},location.origin);
   document.querySelector('[data-console-preview-frame]')?.contentWindow?.postMessage({type:'sa-campaign-state',campaign:nextState},location.origin);
   processDramaPlayEvents(nextState);
   campaignState = nextState;
   window.SAUniverseUI?.update(nextState);
   window.SACharacterLifecycle?.update(nextState);
+  if(!CAMPAIGN_READ_ONLY_VIEW && nextState.interfaceVersion!=='0.3')window.SACharacterLifecycle?.confirmedDeath(nextState,campaignToken);
   updateZeroHpDisplay();
   window.SACampaignMapUI?.update(nextState,campaignToken);
   window.SACrewLogs?.update(nextState,campaignToken);

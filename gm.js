@@ -3054,12 +3054,25 @@ if (initialCode) {
   window.SAViewReady?.();
 }
 
+const mineralNameSelect = document.getElementById('giveMineralsName');
+const mineralCatalog = window.SASpaceObjects.minerals;
+const mineralNames = new Set(mineralCatalog.map(name => window.SAFabrication.resolveMineralName(name, mineralCatalog)));
+for (const name of mineralNames) mineralNameSelect.add(new Option(name, name));
+
 let mineralSubmission=null;
 document.getElementById('giveMineralsForm').addEventListener('submit',async e=>{
   e.preventDefault();const form=e.currentTarget,button=form.querySelector('button'),status=document.getElementById('giveMineralsStatus');if(button.disabled)return;
-  const body={starshipId:document.getElementById('giveMineralsShip').value,grantMineral:document.getElementById('giveMineralsName').value.trim(),quantity:Number(document.getElementById('giveMineralsQuantity').value)};
+  if (!mineralNameSelect.value) { mineralNameSelect.reportValidity(); return; }
+  const body={starshipId:document.getElementById('giveMineralsShip').value,grantMineral:mineralNameSelect.value,quantity:Number(document.getElementById('giveMineralsQuantity').value)};
   if(!mineralSubmission||JSON.stringify(mineralSubmission.body)!==JSON.stringify(body))mineralSubmission={body,requestId:crypto.randomUUID()};
-  button.disabled=true;try{const result=await api('/api/campaign/starship/resources',{code,token,...body,requestId:mineralSubmission.requestId});campaign=result.campaign;mineralSubmission=null;status.textContent=`Added ${body.quantity} ${body.grantMineral} to ship stores.`;renderCampaign();}catch(error){status.textContent=error.message;}finally{button.disabled=false;}
+  button.disabled=true;
+  try{
+    const result=await api('/api/campaign/starship/resources',{code,token,...body,requestId:mineralSubmission.requestId});
+    campaign=result.campaign;
+    mineralSubmission=null;
+    status.textContent=result.alreadyRecorded?'This stock transaction was already recorded.':`Added ${result.mineralGrant.quantity} ${result.mineralGrant.name} to ship stores.`;
+    renderCampaign();
+  }catch(error){status.textContent=error.message;}finally{button.disabled=false;}
 });
 
 window.addEventListener("message",event=>{if(event.origin!==location.origin||event.source!==dom.starshipEditorFrame?.contentWindow||event.data?.type!=="sa-ship-editor-exit")return;void closeCampaignStarshipEditor();showMessage(dom.message,event.data.message||"Ship editor closed.","success");});
