@@ -276,7 +276,7 @@
             <form id="giveMineralsForm" class="tool-card">
               <h3>Give Minerals</h3>
               <label>Destination ship<select id="giveMineralsShip" required></select></label>
-              <label>Mineral<input id="giveMineralsName" maxlength="40" required placeholder="Iron" /></label>
+              <label>Mineral<select id="giveMineralsName" required><option value="">Choose a mineral</option></select></label>
               <label>Quantity<input id="giveMineralsQuantity" type="number" min="1" max="1000000" step="1" value="1" required /></label>
               <button class="primary" type="submit">Give Minerals</button>
               <p id="giveMineralsStatus" role="status"></p>

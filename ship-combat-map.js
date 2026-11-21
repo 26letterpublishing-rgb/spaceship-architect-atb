@@ -482,7 +482,7 @@
     grid.parentElement.style.setProperty('--preview-cell-size',size+'px');
   }
 
-  function inlineMapMarkup(record, expanded = false, componentPreview = false) {
+  function inlineMapMarkup(record, expanded = false, componentPreview = false, doorPicker = null) {
     const ship = record.ship || {};
     const viewOptions=componentPreview?{hull:false,labels:true,highResolution:true,combatMesh:false,walls:true,stations:false}:mapView;
     const rotation=interiorRotation(record),sideways=rotation%180!==0;
@@ -526,7 +526,9 @@
         }).join("")}</div>` : "";
         const stations = componentPreview ? "" : stationMarkers(record, sic, square);
         const destination = activePreview?.square === square ? `<i class="combat-map-preview-dot ${activePreview.color}" style="left:${(((activePreview.mesh % 3) + .5) / 3) * 100}%;top:${((Math.floor(activePreview.mesh / 3) + .5) / 3) * 100}%"></i>` : "";
-        squares.push(`<div class="${cellClasses}" title="${esc(sic?.label||'')}" data-inline-square="${square}" ${componentPreview&&sic?`data-component-sic="${esc(sic.sicId)}"`:""} style="${style}">${window.SAShipMap.surfaceMarkup(layout,square)}${sic&&sic.column===0&&sic.row===0 ? `<span class="combat-map-label" title="${esc(sic.label)}" style="width:${sic.width*100}%;height:${sic.height*100}%;--sic-width:${sic.width};--sic-height:${sic.height};--sic-words:${String(sic.label).trim().split(/\s+/).length};--sic-longest:${Math.max(...String(sic.label).split(/\s+/).map(word=>word.length))};inset:0">${esc(sic.label)}</span>` : ""}${mesh}${viewOptions.walls ? (componentPreview ? window.SAShipMap.boundaryMarkup(layout,square) : boundaryMarkup(record, layout, square)) : ""}${stations}${tokens}${destination}</div>`);
+        const edges = !viewOptions.walls ? "" : doorPicker ? doorPicker.edges(layout, square, key => ship.doorStates?.[key] === "open")
+          : componentPreview ? window.SAShipMap.boundaryMarkup(layout, square) : boundaryMarkup(record, layout, square);
+        squares.push(`<div class="${cellClasses}" title="${esc(sic?.label||'')}" data-inline-square="${square}" ${componentPreview&&sic?`data-component-sic="${esc(sic.sicId)}"`:""} style="${style}">${window.SAShipMap.surfaceMarkup(layout,square)}${sic&&sic.column===0&&sic.row===0 ? `<span class="combat-map-label" title="${esc(sic.label)}" style="width:${sic.width*100}%;height:${sic.height*100}%;--sic-width:${sic.width};--sic-height:${sic.height};--sic-words:${String(sic.label).trim().split(/\s+/).length};--sic-longest:${Math.max(...String(sic.label).split(/\s+/).map(word=>word.length))};inset:0">${esc(sic.label)}</span>` : ""}${mesh}${edges}${stations}${tokens}${destination}</div>`);
       }
     }
     const moving = units.map((unit) => {
@@ -546,7 +548,11 @@
       }).join(" ");
       line = `<svg class="combat-move-line" viewBox="0 0 ${colCount} ${rowCount}" preserveAspectRatio="none" aria-hidden="true"><polyline points="${points}" />${waypointLabels(columns,minCol,minRow)}</svg>`;
     }
-    if(componentPreview) return `<div class="inline-map-orientation" style="--display-cols:${sideways?rowCount:colCount};--display-rows:${sideways?colCount:rowCount};--preview-cell-size:32px"><div class="${classes}" data-display-rotation="${rotation}" style="--inline-cols:${colCount};--inline-rows:${rowCount};--preview-cell-size:32px">${squares.join("")}</div></div>`;
+    const pickerFog = doorPicker?.visibility ? window.SAArenaUI.pickerFog(doorPicker.visibility, {
+      x:minCol*3, y:minRow*3, width:colCount*3, height:rowCount*3
+    }) : "";
+    const previewSize = doorPicker ? 'var(--picker-cell-size)' : '32px';
+    if(componentPreview) return `<div class="inline-map-orientation" style="--display-cols:${sideways?rowCount:colCount};--display-rows:${sideways?colCount:rowCount};--preview-cell-size:${previewSize}"><div class="${classes}" data-display-rotation="${rotation}" style="--inline-cols:${colCount};--inline-rows:${rowCount};--preview-cell-size:${previewSize}">${squares.join("")}${pickerFog}</div></div>`;
     const isSelected = selectedShipId === record.id;
     const selected = selectedUnit();
     const movingUnit = selected?.timedAction?.kind === "move" && selected.location?.starshipId === record.id;
@@ -1199,6 +1205,7 @@
     render();
   });
   window.SACombatMap = {
+    doorPickerMarkup: (record, edges, visibility) => inlineMapMarkup(record, false, true, {edges, visibility}),
     componentPreview,
     chooseStartingLocation(state,preferred,name){
       let doc=document;try{while(doc.defaultView.frameElement&&!doc.defaultView.frameElement.hasAttribute('data-explore-perspective'))doc=doc.defaultView.parent.document;}catch{}

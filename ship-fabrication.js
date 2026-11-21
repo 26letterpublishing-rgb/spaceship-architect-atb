@@ -7,6 +7,12 @@
   function recipe(type){const d=maps.catalog[type];if(!d)return null;const match=String(d.crafting||'').match(/^\s*(?:(\d+)\s+)?([A-Za-z ]+?)\s*,\s*(\d+(?:\.\d+)?)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?)\.?\s*$/i);if(!match)return null;const unit=match[4].toLowerCase().replace(/s$/,'');return {type,name:d.name,minerals:{[match[2].trim()]:Number(match[1]||1)},seconds:Number(match[3])*units[unit]};}
   const aliases={'Dark Phazon':['Dark Phaeon'],Phazon:['Phaeon'],Ragnaron:['Ragnoron'],Transpherion:['Transphaerion'],Rupium:['Ruplium'],Crixium:['Crinium']};
   const mineralKeys=n=>[n,...(aliases[n]||[])];
+  function resolveMineralName(input, catalog) {
+    const key = String(input ?? '').trim().toLowerCase();
+    const name = catalog.find(mineral => mineral.toLowerCase() === key);
+    if (!name) return null;
+    return Object.keys(aliases).find(canonical => aliases[canonical].includes(name)) || name;
+  }
   const affordable=(ship,r)=>Object.entries(r?.minerals||{}).every(([n,q])=>mineralKeys(n).reduce((sum,key)=>sum+Number((ship.ship||ship).minerals?.[key]||0),0)>=q);
   function consume(ship,minerals){for(const [n,q]of Object.entries(minerals)){let left=q;for(const key of mineralKeys(n)){const take=Math.min(left,Number(ship.ship.minerals[key]||0));if(take)ship.ship.minerals[key]-=take;left-=take;}}}
   const blueprints=ship=>[...new Set((ship.ship||ship).sicInventory.filter(i=>i.type==='blueprint'&&!i.pendingDisposition&&i.status!=='destroyed'&&recipe(i.blueprintType)).map(i=>i.blueprintType))];
@@ -53,5 +59,5 @@
       }
     }return changed;
   }
-  return {recipe,recipes,affordable,blueprints,state,inspect,command,active,advance,reason};
+  return {recipe,recipes,resolveMineralName,affordable,blueprints,state,inspect,command,active,advance,reason};
 }));

@@ -27,3 +27,5 @@ body[data-impact-presenting] dialog:not(.combat-effect-stage)::backdrop{backgrou
 /* Zero HP reuses Victory presentation; this does not confirm permanent death. */
 .combat-zero-hp-banner{background:#53151d;border-color:#ff7385;box-shadow:0 0 24px #8e2436;color:#fff0f2}
 .combat-zero-hp-banner img{display:block;width:100px;height:128px;object-fit:contain;margin:0 auto 12px}
+.combat-confirmed-death-banner{background:#102430;border-color:#55cbe8;color:#f0fbff;box-shadow:0 0 24px #163443;overflow-wrap:anywhere}
+.combat-confirmed-death-banner span{margin:0 auto 12px;font:96px/1.1 "Segoe UI Emoji",emoji}

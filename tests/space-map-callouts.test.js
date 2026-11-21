@@ -1,6 +1,6 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const source=fs.readFileSync(require.resolve('../space-map.js'),'utf8');
-const c={};vm.runInNewContext(source.slice(source.indexOf('  function affiliation('),source.indexOf('  function bindCallouts(')),c);
+const c={};vm.runInNewContext(source.slice(source.indexOf('  function affiliation('),source.indexOf('  const cameraStorageKey=')),c);
 test('callouts use only projected affiliation, with unknown knowledge taking precedence',()=>{
  assert.equal(c.affiliation({controlType:'pc'}),'ALLY');assert.equal(c.affiliation({controlType:'gm'}),'HOSTILE');assert.equal(c.affiliation({}),'UNKNOWN');
  for(const hidden of [{uncertainty:1},{contactLevel:'unknown'},{contactLevel:'last-known'},{gmContactMarker:true}])assert.equal(c.affiliation({controlType:'gm',...hidden}),'UNKNOWN');
@@ -12,7 +12,11 @@ test('leader shape and label colors are present, objects have no ship affiliatio
  for(const flag of ['spaceObject','isDrone','isProbe','isMissile'])assert.equal(c.calloutMarkup({[flag]:true}),'');
 });
 
-test('callout switch reuses shared interior visual rules and native accessible state',()=>{const css=fs.readFileSync(require.resolve('../space-map.css'),'utf8');assert.match(source,/role="switch" data-ship-callouts-toggle/);assert.match(source,/button.checked=showCallouts/);assert.match(source,/button.onchange=/);assert.ok(css.includes('.expanded-interior-dialog .inline-map-view-controls,.ship-callout-switch'));assert.ok(!css.includes('[data-ship-callouts-toggle][aria-pressed'));});
+test('tactical callouts have no preference or hide switch',()=>{
+ const css=fs.readFileSync(require.resolve('../space-map.css'),'utf8');
+ assert.doesNotMatch(source,/sa-ship-callouts-v1|data-ship-callouts-toggle|data-ship-callouts=/);
+ assert.doesNotMatch(css,/\[data-ship-callouts="false"\]/);
+});
 
 test('half-size callouts preserve anchor and distant zoom readability in both directions',()=>{
  for(const label of ['ALLY','UNKNOWN','HOSTILE'])for(const scale of [5,15,40,100])for(const left of [false,true]){

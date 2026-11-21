@@ -1127,6 +1127,7 @@ class CampaignApi {
       showcase: Boolean(campaign.showcase),
       role: gm ? "gm" : ownId ? "character" : "viewer",
       ownCharacterId: ownId,
+      pendingDeathNoticeId: session?.role === 'viewer' ? (campaign.runtimeSessions?.[token] || session).pendingDeathNotice?.id : undefined,
       combatActive: !this.canPassTime(campaign.code),
       serverNow: Date.now(),
       clockRunning:Boolean((this.liveEncounter(campaign.code)||campaign.encounter)?.running&&!(this.liveEncounter(campaign.code)||campaign.encounter)?.hardPaused),
@@ -1976,45 +1977,58 @@ class CampaignApi {
     if(path==='/api/campaign/starship/resources'&&req.method==='POST'){
       const record=campaign.starships.find(s=>s.id===body.starshipId),gm=Boolean(this.gmSession(token,code)),characterId=String(body.characterId||'');
       if(!record||(!gm&&!(record.crewCharacterIds.includes(characterId)&&this.characterSession(token,code,characterId)))){sendJson(res,403,{error:'Only registered crew or the GM may manage these stores.'});return true;}
-      if(!this.canPassTime(code)&&!(gm&&body.grantMineral)){sendJson(res,409,{error:'Manage ship stores outside combat.'});return true;}
+      const isMineralGrant=Object.hasOwn(body,'grantMineral');
+      if(!this.canPassTime(code)&&!(gm&&isMineralGrant)){sendJson(res,409,{error:'Manage ship stores outside combat.'});return true;}
       try{
         const receipt=String(body.requestId||'');if(!/^[\w-]{8,100}$/.test(receipt))throw Error('A stock transaction receipt is required.');
-        record.ship.resourceReceipts ||= [];
-        if(!record.ship.resourceReceipts.includes(receipt)){
-          const sharedBudget=campaign.interfaceVersion==='0.3'&&!campaign.showcase;if(sharedBudget){record.ship.groupCredits=campaign.shipCredits;record.ship.allowCreditDebt=campaign.sessionNumber===0;}
-          if(body.grantMineral){
-            const name=String(body.grantMineral).trim(),quantity=Number(body.quantity);
-            if(!gm||!/^[A-Za-z][A-Za-z .-]{0,39}$/.test(name)||['constructor','prototype'].includes(name)||!Number.isInteger(quantity)||quantity<1||quantity>1000000)throw Error('Choose a mineral name and a positive whole quantity.');
+        const alreadyRecorded=record.ship.resourceReceipts?.includes(receipt) || false;
+        let mineralGrant;
+        if(isMineralGrant){
+          if(!gm)throw Error('Only the GM may grant minerals.');
+          const name=require('./ship-fabrication').resolveMineralName(body.grantMineral,require('./space-objects').minerals);
+          if(!name)throw Error('Unknown mineral. Enter a supported mineral name.');
+          const quantity=Number(body.quantity);
+          if(!Number.isInteger(quantity)||quantity<1||quantity>1000000)throw Error('Choose a mineral name and a positive whole quantity.');
+          mineralGrant={name,quantity};
+        }
+        if(!alreadyRecorded){
+          if(mineralGrant){
+            const {name,quantity}=mineralGrant;
             const live=this.liveEncounter(code),liveShip=live?.starships.find(s=>s.id===record.id),stores={...(liveShip?.ship.minerals||record.ship.minerals||{})};
             if((Number(stores[name])||0)+quantity>1000000)throw Error('Ship stores cannot exceed 1,000,000 of one mineral.');
             stores[name]=(Number(stores[name])||0)+quantity;record.ship.minerals=stores;
             if(liveShip){liveShip.ship.minerals=clone(stores);liveShip.ship.resourceReceipts=[...(liveShip.ship.resourceReceipts||[]),receipt].slice(-200);const snapshot=this.environmentChanged(live,[]);if(snapshot)campaign.encounter=snapshot;}
-          }else if(body.purchaseMissile){
-            require('./missile-ammunition').purchase(record.ship,body.purchaseMissile,Number(body.quantity),require('./ship-map-core').definition);
-          }else if(body.purchaseGrade){
-            const grade=String(body.purchaseGrade),price={F:50,D:100,C:300,B:800,A:2400,S:5000}[grade],quantity=Number(body.quantity);
-            if(!price||!Number.isInteger(quantity)||quantity<1||quantity>10000)throw Error('Choose a fuel grade and a whole quantity.');
-            if(!record.ship.allowCreditDebt&&Number(record.ship.groupCredits||0)<price*quantity)throw Error('Not enough ship Group Credits.');
-            record.ship.warpFuel ||= {};record.ship.warpFuel[grade]=(Number(record.ship.warpFuel[grade])||0)+quantity;record.ship.groupCredits-=price*quantity;
-          }else{
-            if(!gm)throw Error('Only the GM may adjust stock without purchasing fuel.');
-            const changes={};
-            for(const key of ['warpFuel','minerals'])if(body[key]){
-              if(typeof body[key]!=='object'||Array.isArray(body[key])||Object.keys(body[key]).length>50)throw Error('Invalid stock values.');
-              changes[key]={...(record.ship[key]||{})};
-              for(const [name,value] of Object.entries(body[key])){
-                if(!/^[A-Za-z][A-Za-z .-]{0,39}$/.test(name)||['constructor','prototype'].includes(name)||!Number.isInteger(value)||value<0||value>1000000||(key==='warpFuel'&&!['F','D','C','B','A','S'].includes(name)))throw Error('Stock must be a nonnegative whole number.');
-                changes[key][name]=value;
+          }
+          const sharedBudget=campaign.interfaceVersion==='0.3'&&!campaign.showcase;if(sharedBudget){record.ship.groupCredits=campaign.shipCredits;record.ship.allowCreditDebt=campaign.sessionNumber===0;}
+          if(!mineralGrant){
+            if(body.purchaseMissile){
+              require('./missile-ammunition').purchase(record.ship,body.purchaseMissile,Number(body.quantity),require('./ship-map-core').definition);
+            }else if(body.purchaseGrade){
+              const grade=String(body.purchaseGrade),price={F:50,D:100,C:300,B:800,A:2400,S:5000}[grade],quantity=Number(body.quantity);
+              if(!price||!Number.isInteger(quantity)||quantity<1||quantity>10000)throw Error('Choose a fuel grade and a whole quantity.');
+              if(!record.ship.allowCreditDebt&&Number(record.ship.groupCredits||0)<price*quantity)throw Error('Not enough ship Group Credits.');
+              record.ship.warpFuel ||= {};record.ship.warpFuel[grade]=(Number(record.ship.warpFuel[grade])||0)+quantity;record.ship.groupCredits-=price*quantity;
+            }else{
+              if(!gm)throw Error('Only the GM may adjust stock without purchasing fuel.');
+              const changes={};
+              for(const key of ['warpFuel','minerals'])if(body[key]){
+                if(typeof body[key]!=='object'||Array.isArray(body[key])||Object.keys(body[key]).length>50)throw Error('Invalid stock values.');
+                changes[key]={...(record.ship[key]||{})};
+                for(const [name,value] of Object.entries(body[key])){
+                  if(!/^[A-Za-z][A-Za-z .-]{0,39}$/.test(name)||['constructor','prototype'].includes(name)||!Number.isInteger(value)||value<0||value>1000000||(key==='warpFuel'&&!['F','D','C','B','A','S'].includes(name)))throw Error('Stock must be a nonnegative whole number.');
+                  changes[key][name]=value;
+                }
               }
+              Object.assign(record.ship,changes);
             }
-            Object.assign(record.ship,changes);
           }
           if(sharedBudget)campaign.shipCredits=record.ship.groupCredits;
-          record.ship.resourceReceipts=[...record.ship.resourceReceipts,receipt].slice(-200);
+          record.ship.resourceReceipts=[...(record.ship.resourceReceipts||[]),receipt].slice(-200);
           if(record.ship.confirmed)for(const key of ['warpFuel','minerals','missileAmmo','missileStorage','groupCredits','resourceReceipts'])record.ship.confirmed[key]=clone(record.ship[key]??{});
           await this.save(campaign);
         }
-        sendJson(res,200,{starship:publicStarship(record,{campaign,gm:Boolean(this.gmSession(token,code))}),campaign:this.state(campaign,token)});
+        const grantResult=isMineralGrant?(alreadyRecorded?{alreadyRecorded:true}:{mineralGrant}):{};
+        sendJson(res,200,{...grantResult,starship:publicStarship(record,{campaign,gm:Boolean(this.gmSession(token,code))}),campaign:this.state(campaign,token)});
       }catch(error){sendJson(res,409,{error:error.message});}
       return true;
     }
@@ -2955,31 +2969,60 @@ class CampaignApi {
       return true;
     }
 
+    if(path==='/api/campaign/character/death-notice'&&req.method==='POST'){
+      const session=this.session(token,code);
+      if(session?.role!=='viewer'){sendJson(res,403,{error:'A player viewer session is required.'});return true;}
+      const saved=campaign.runtimeSessions?.[token];
+      const takeNotice=receiver=>{
+        const notice=receiver?.pendingDeathNotice;
+        if(receiver?.role!=='viewer'||!notice||notice.id!==body.noticeId)return null;
+        delete receiver.pendingDeathNotice;
+        return notice;
+      };
+      try{
+        let notice=null;
+        if(saved?.pendingDeathNotice && saved.pendingDeathNotice.id===body.noticeId){
+          notice=await this.updateCampaignAtomically(campaign,next=>takeNotice(next.runtimeSessions?.[token]));
+          if(notice && session.pendingDeathNotice?.id===notice.id)delete session.pendingDeathNotice;
+        }else if(!saved)notice=takeNotice(session);
+        sendJson(res,200,{notice});
+      }catch(error){sendJson(res,500,{error:error.message});}
+      return true;
+    }
+
     if(path==='/api/campaign/character/death-decision'&&req.method==='POST'){
       if(!this.gmSession(token,code)){sendJson(res,403,{error:'GM authorization is required.'});return true;}
       try{
-        const archivedId=await this.updateCampaignAtomically(campaign,next=>{
+        const retireSession=(session,notice)=>{
+          if(session.characterId!==notice.characterId)return;
+          if(session.role==='character')session.pendingDeathNotice=notice;
+          session.characterId=null;
+          session.role='viewer';
+        };
+        const archived=await this.updateCampaignAtomically(campaign,next=>{
           const note=next.privateNotes.find(n=>n.id===body.noteId&&n.kind==='death-review');
           if(!note||!['confirm','keep'].includes(body.decision))throw Error('Choose a pending death review.');
           if(note.requestStatus!=='pending')return null;
           const record=next.characters.find(r=>r.id===note.characterId);if(!record)throw Error('Character not found.');
           if(body.decision==='confirm'&&body.confirmCharacterId!==record.id)throw Error('Confirm the named character death first.');
+          let notice=null;
           if(body.decision==='confirm'){
             const identity=record.character.identity||{};
+            notice={id:note.id,characterId:record.id,name:identity.characterName||'Character'};
             next.memorials=[...(next.memorials||[]),{id:record.id,name:identity.characterName||'Character',playerName:identity.playerName||'',race:identity.race||identity.raceId||'',raceId:identity.raceId||'',className:identity.className||identity.classId||'',presentation:clone(record.character.presentation||{}),session:next.sessionNumber,elapsedMinutes:Number(next.elapsedMinutes)||0,at:new Date().toISOString()}];
             next.archivedCharacters=[...(next.archivedCharacters||[]),clone(record)];releaseDramaHand(next,record.id);
             next.characters=next.characters.filter(r=>r.id!==record.id);
             for(const request of next.privateNotes)if(request.kind==='rest-request'&&request.characterId===record.id&&request.requestStatus==='pending'){request.requestStatus='denied';request.requestResolvedAt=new Date().toISOString();}
             for(const player of next.players||[])if(player.characterId===record.id)player.characterId=null;
-            for(const session of Object.values(next.runtimeSessions||{}))if(session.characterId===record.id){session.characterId=null;session.role='viewer';}
+            for(const session of Object.values(next.runtimeSessions||{}))retireSession(session,notice);
             for(const ship of next.starships){ship.crewCharacterIds=(ship.crewCharacterIds||[]).filter(id=>id!==record.id);if(ship.characterLocations)delete ship.characterLocations[record.id];}
             if(next.encounter?.units)next.encounter.units=next.encounter.units.filter(u=>u.characterId!==record.id);
             if(next.bankerCharacterId===record.id)next.bankerCharacterId=null;
           }
           note.requestStatus=body.decision==='confirm'?'confirmed':'kept-active';note.requestResolvedAt=new Date().toISOString();
-          return body.decision==='confirm'?record.id:null;
+          return notice;
         });
-        if(archivedId){for(const session of this.sessions.values())if(session.code===code&&session.characterId===archivedId){session.characterId=null;session.role='viewer';}this.characterArchived(code,archivedId);await this.broadcast(code,campaign);}
+        if(archived){for(const session of this.sessions.values())if(session.code===code)retireSession(session,archived);this.characterArchived(code,archived.characterId);await this.broadcast(code,campaign);}
         sendJson(res,200,{campaign:this.state(campaign,token)});
       }catch(error){sendJson(res,400,{error:error.message});}return true;
     }
