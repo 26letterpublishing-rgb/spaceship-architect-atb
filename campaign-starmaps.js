@@ -18,7 +18,23 @@ function publicWarpState(w,c){
  return result;
 }
 function view(c,gm,characterId){
- require('./campaign-navigation').state(c);const s=clone(require('./planet-grid-migration').liveState(state(c)));delete s.receipts;delete s.consoleWarpProgress;const personal=s.characterWorldLocations?.[characterId];if(!gm){s.ownLocation=personal||null;delete s.characterWorldLocations;if(personal?.environment==='surface'){s.party={...personal};s.navigation={...s.navigation,...personal,mode:'surface'};}else if(personal?.starshipId){const p=s.localPositions?.[personal.starshipId];if(p){delete s.party;s.navigation={...s.navigation,...p,mode:p.phase==='surface'?'surface':p.phase==='orbit'?'orbit':'system',shipId:personal.starshipId};}}}s.recallShipIds=(s.party?.transport?c.starships:[]).filter(ship=>(gm||ship.controlType==='pc')&&ship.id===s.party.shipId&&s.localPositions?.[ship.id]?.phase==='orbit'&&require('./campaign-starmaps').travelRoom(c).units.some(u=>u.location?.starshipId===ship.id&&!u.shipAi&&require('./station-access').conscious(u))).map(ship=>ship.id);s.launchableShipIds=c.starships.filter(ship=>(gm||ship.controlType==='pc')&&require('./campaign-planets').canLaunch(c,ship)&&(!s.party||s.localPositions?.[ship.id]?.surfaceHex===undefined||require('./planet-boarding').atShip(c,ship))).map(ship=>ship.id);
+ require('./campaign-navigation').state(c);const s=clone(require('./planet-grid-migration').liveState(state(c)));delete s.receipts;delete s.consoleWarpProgress;delete s.characterJourneys;delete s.hoverJourneys;s.surfaceHovers=require('./surface-hover').packet(c,gm,characterId);s.hoverPilotShipIds=gm?[]:c.starships.filter(ship=>require('./surface-hover').pilotEligible(c,ship,characterId)).map(ship=>ship.id);s.walkers=require('./planet-travel').walkers(c,gm,characterId);if(!gm&&s.travelRequests)s.travelRequests=s.travelRequests.filter(r=>r.characterId===characterId);const personal=s.characterWorldLocations?.[characterId];if(!gm){s.ownLocation=personal||null;delete s.characterWorldLocations;if(personal?.environment==='surface'){s.party={...(s.party?.transport&&s.party.passengers?.includes(characterId)?{transport:true,shipId:s.party.shipId,passengers:s.party.passengers}:{}),...personal};s.navigation={...s.navigation,...personal,mode:'surface'};}else if(personal?.starshipId){const p=s.localPositions?.[personal.starshipId];if(p){delete s.party;s.navigation={...s.navigation,...p,mode:p.phase==='surface'?'surface':p.phase==='orbit'?'orbit':'system',shipId:personal.starshipId};}}}if(!gm&&personal?.starshipId){
+  const vessel=c.starships.find(v=>v.id===personal.starshipId&&v.controlType==='pc'),p=s.localPositions?.[personal.starshipId];
+  if(p?.phase==='surface'&&vessel&&require('./surface-hover').aboard(vessel,characterId)&&require('./surface-hover').publicSurface(c,p)){
+   s.aboardSurface={mapId:p.mapId,starId:p.starId,planetId:p.planetId,hex:p.surfaceHex,regionId:p.regionId||'',regionHex:p.regionHex||'',shipId:vessel.id};
+  }
+ }
+ if(!gm&&characterId){
+  const receipt=c.privateNotes?.findLast(n=>n.characterId===characterId&&n.direction==='to-character'&&n.boardedShipId);
+  if(receipt){
+   s.ownBoardingArrival={id:receipt.id};
+   const ship=c.starships.find(v=>v.id===receipt.boardedShipId&&v.controlType==='pc'),p=s.localPositions?.[ship?.id];
+   if(p?.phase==='surface'&&require('./surface-hover').aboard(ship,characterId)&&require('./surface-hover').publicSurface(c,p)){
+    Object.assign(s.ownBoardingArrival,{mapId:p.mapId,starId:p.starId,planetId:p.planetId,regionId:p.regionId||''});
+   }
+  }
+ }
+ s.recallShipIds=(s.party?.transport?c.starships:[]).filter(ship=>(gm||ship.controlType==='pc')&&ship.id===s.party.shipId&&s.localPositions?.[ship.id]?.phase==='orbit'&&require('./campaign-starmaps').travelRoom(c).units.some(u=>u.location?.starshipId===ship.id&&!u.shipAi&&require('./station-access').conscious(u))).map(ship=>ship.id);s.launchableShipIds=c.starships.filter(ship=>(gm||ship.controlType==='pc')&&require('./campaign-planets').canLaunch(c,ship)&&(!s.party||s.localPositions?.[ship.id]?.surfaceHex===undefined||require('./planet-boarding').atShip(c,ship))).map(ship=>ship.id);
  if(!gm){
   const ids=new Set(c.starships.filter(x=>x.controlType==='pc').map(x=>x.id));
   for(const type of ['positions','journeys','localPositions','localJourneys','warpVisits'])for(const key of Object.keys(s[type]||{}))if(!ids.has(key))delete s[type][key];

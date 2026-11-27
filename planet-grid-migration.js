@@ -88,6 +88,7 @@ function planResize(world,size,variant='temperate',references=[]){
 }
 function changeSize(c,map,star,planet,size,confirmed=false){
  const s=c.starmaps,world=star.surfaces[planet.id];if(size===world.size)return;
+ if(Object.keys(s.hoverJourneys||{}).some(id=>{const p=s.localPositions[id];return p?.mapId===map.id&&p.starId===star.id&&p.planetId===planet.id;})||Object.values(s.characterJourneys||{}).some(j=>j.to.mapId===map.id&&j.to.starId===star.id&&j.to.planetId===planet.id))throw Error('Finish surface travel before resizing this planet.');
  const matches=p=>p&&p.planetId===planet.id&&(!p.mapId||p.mapId===map.id)&&(!p.starId||p.starId===star.id);
  const locations=[s.party,s.startingSurface,s.navigation,s.surfaceReturnPolicy,...Object.values(s.localPositions||{}),...Object.values(s.characterWorldLocations||{}),s.partyJourney?.from,s.partyJourney?.to,...(s.travelRequests||[]).flatMap(r=>[r.from,r.to])].filter(matches);
  const visit=s.shopArrival?.visit?.split('/');if(visit&&visit[0]===map.id&&visit[1]===star.id&&visit[2]===planet.id)locations.push({hex:visit[3],regionId:visit[4],_visit:true});

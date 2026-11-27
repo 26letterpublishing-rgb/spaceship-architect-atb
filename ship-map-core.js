@@ -6,6 +6,30 @@
   const ASSET_VERSION = "20260911-pilot-web-assets-1";
   const GRID_SIZE = 20;
   const HULL_COST = 1000;
+  const floorFinishes = Object.freeze({
+    bathroom: ['Bathroom', 'Spaceship-Architect-Bathroom-Tile.png'],
+    'living-quarters': ['Living Quarters', 'Spaceship-Architect-Living-Quarters-Tile.png'],
+    'rusty-hallway': ['Rusty Hallway', 'Rusty-Hallway.png'],
+    'decoration-1': ['Decoration 1', 'Decoration-01.png'],
+    'decoration-2': ['Decoration 2', 'Decoration-02.png'],
+    'pristine-hallway': ['Pristine Hallway', 'Pristine-Hallway.png'],
+    steampunk: ['Steampunk', 'Steampunk-Hallway.png'],
+    hydroponic: ['Hydroponic', 'Hydroponic-Walkway.png'],
+    hazard: ['Hazard', 'Hazard-Strip-Hallway.png'],
+    'alien-glass': ['Alien Glass', 'Alien-Glass-Hallway.png']
+  });
+  function floorFinishImage(ship, square) {
+    const id = ship.floorFinishes?.[square];
+    return typeof id === 'string' && Object.hasOwn(floorFinishes, id) ? floorFinishes[id][1] : null;
+  }
+  function savedFloorFinishes(ship) {
+    if (!ship?.floorFinishes) return undefined;
+    const finishes = {};
+    for (const square of ship.gridCells || []) {
+      if (Number.isInteger(square) && floorFinishImage(ship, square)) finishes[square] = ship.floorFinishes[square];
+    }
+    return Object.keys(finishes).length ? finishes : undefined;
+  }
   const cardinal = value => [0,90,180,270].includes(value);
   // Legacy artwork is not rewritten. Only unanimous explicit legacy facing is
   // used to orient its displayed floorplan; ambiguous old designs default UP.
@@ -550,6 +574,8 @@
     const next={...ship,zoneColumns:columns,zoneRows:rows,originX:(Number(ship.originX)||0)+dx,originY:(Number(ship.originY)||0)+dy};
     const map=n=>remapSquare(n,ship,next);
     next.gridCells=(ship.gridCells||[]).map(map);next.triangleCells=triangleCells(ship).map(map);
+    const finishes = savedFloorFinishes(ship);
+    if (finishes) next.floorFinishes = Object.fromEntries(Object.entries(finishes).map(([square, id]) => [map(Number(square)), id]));
     next.placements=(ship.placements||[]).map(p=>({...p,cell:map(p.cell),...(Number.isInteger(p.exteriorCell)?{exteriorCell:map(p.exteriorCell)}:{}),...(Array.isArray(p.mountCells)?{mountCells:p.mountCells.map(map)}:{})}));
     next.airlocks=(ship.airlocks||[]).map(a=>({...a,square:map(a.square)}));
     if(ship.breachState)next.breachState={...ship.breachState,holes:Object.fromEntries(Object.entries(ship.breachState.holes||{}).map(([id,h])=>[id,{...h,square:map(h.square)}]))};
@@ -1042,9 +1068,10 @@
     return ship.airlocks.length?'':'Add a hull square for an airlock; empty squares are preferred, then the largest SIC.';
   }
   function hazardMarkup(ship,square) {
-    const a=(ship.airlocks||[]).find(a=>a.square===square),open=a&&ship.airlockStates?.[a.id]?.open;
+    const a=(ship.airlocks||[]).find(a=>a.square===square),ground=Array.isArray(ship.openGroundAirlocks);
+    const open=a&&(ground?ship.openGroundAirlocks.includes(a.id):ship.airlockStates?.[a.id]?.open);
     const breach=Object.values(ship.breachState?.holes||{}).find(h=>h.square===square&&!h.sealed);
-    return `${a?`<span class="sa-airlock side-${a.side}${open?' is-open':''}" data-airlock-id="${a.id.replace(/[^a-z0-9_-]/gi,'')}" aria-label="Airlock ${open?'open':'closed'}"><img src="airlock-hatch.webp" alt="">${open?'<i class="sa-vacuum-flow"></i>':''}</span>`:''}${breach?'<span class="sa-hull-breach" aria-label="Hull breach"><img src="hull-breach.webp" alt=""><i class="sa-vacuum-flow"></i></span>':''}`;
+    return `${a?`<span class="sa-airlock side-${a.side}${open?' is-open':''}" data-airlock-id="${a.id.replace(/[^a-z0-9_-]/gi,'')}" aria-label="Airlock ${open?'open':'closed'}"><img src="airlock-hatch.webp" alt="">${open&&!ground?'<i class="sa-vacuum-flow"></i>':''}</span>`:''}${breach?'<span class="sa-hull-breach" aria-label="Hull breach"><img src="hull-breach.webp" alt=""><i class="sa-vacuum-flow"></i></span>':''}`;
   }
   function surfaceMarkup(layout, square) {
     const triangle=triangleMarkup(layout.ship,square);if(triangle)return triangle;
@@ -1057,7 +1084,9 @@
       const status=offline?`<span class="sa-offline-shade"></span>${cell.offset===0?`<span class="sa-reboot-status">${cell.item.bootRemaining>0?`Restart ${Math.ceil(cell.item.bootRemaining)}s`:'OFFLINE'}</span>`:''}`:'';
       const rotated=Number(cell?.item.rotation||0)%180!==0;
       const room=def?.mixed&&cell.offset===0?`<span class="sa-mixed-room-art" style="width:${cell.width*100}%;height:${cell.height*100}%" aria-hidden="true"><img src="${def.image}" alt="" draggable="false" style="width:${rotated?cell.height/cell.width*100:100}%;height:${rotated?cell.width/cell.height*100:100}%;transform:translate(-50%,-50%) rotate(${Number(cell.item.rotation||0)}deg)"></span>`:'';
-      return `${room}${atmosphereMarkup(layout,square)}${dockedMarkup(layout,cell)}${status}${impairmentMarkup(cell)}${hazardMarkup(layout.ship,square)}${cell?.blocked?'<span class="sa-blocked-floor" aria-hidden="true"></span>':''}<span class="sa-hull-plate ${edges}${layout.aerofoil?' sa-aerofoil-plate':''}" style="--plate-x:${square % columns % 2 * 100}%;--plate-y:${Math.floor(square / columns) % 2 * 100}%" aria-hidden="true">${canopy}</span>`;
+      const finish = !cell && floorFinishImage(layout.ship, square);
+      const floor = finish ? `<span class="sa-floor-finish" aria-hidden="true" style="background-image:url('${finish}')"></span>` : '';
+      return `${floor}${room}${atmosphereMarkup(layout,square)}${dockedMarkup(layout,cell)}${status}${impairmentMarkup(cell)}${hazardMarkup(layout.ship,square)}${cell?.blocked?'<span class="sa-blocked-floor" aria-hidden="true"></span>':''}<span class="sa-hull-plate ${edges}${layout.aerofoil?' sa-aerofoil-plate':''}" style="--plate-x:${square % columns % 2 * 100}%;--plate-y:${Math.floor(square / columns) % 2 * 100}%" aria-hidden="true">${canopy}</span>`;
     }
     let sic = layout.footprint.get(square);
     if (!sic?.exterior) return "";
@@ -1317,5 +1346,5 @@
     const apply=()=>callback(loadViewPreferences());window.addEventListener('sa-map-view-changed',apply);
     window.addEventListener('storage',e=>{if(e.key===viewKey)apply();});
   }
-  return Object.freeze({ shipDirection, shipRotation, shipViewKey, displayRotation, orientPoint, fortificationInstallPrices, airlockCandidates, ensureAirlocks, hazardMarkup, triangleCells, triangleOrientation, triangleError, triangleMarkup, hullSections, hullHp, hullUpgrade, hullDamage, hullUpgradeResizeCost, staticShieldActive, addonHost, attachments, effectiveThreshold, engineClearance, sicPrice, scramblePenalty, equipmentBonus, loadViewPreferences, saveViewPreferences, onViewPreferences, ASSET_VERSION, GRID_SIZE, HULL_COST, SIDES, fuelCatalog, resourceCounts, bridgeAddonPlacement, gridColumns, gridRows, gridSides, rectangleCells, outerSpace, segmentDefinition, placementParts, placementSquares, remapSquare, resizeZone, walkingMilliseconds, playWalkingAnimation, multiMountPlacement, hullSymmetry, installedItems, operational, oxygenEnabled, gravityEnabled, updateMovementGravity, requiresLandingStrip, capabilities, capabilityMarkup, catalog: Object.freeze(catalog), definition, componentDefinition, floorplanStyle, doorKey, blocksMovement, buildLayout, meshStepAllowed, meshRoute, boundaryMarkup, image, exteriorPlacement, mixedPlacement, exteriorError, edgePlacement, componentAtEdge, propulsion, masking, gravityFieldActive, cloaked, scaleRank, shipIconId, shipIcon, shipColor, shipHeading, sensorStats, firewallStats, exteriorFacing, surfaceMarkup, roomOxygen, viewDisabled, viewControls });
+  return Object.freeze({ floorFinishes, floorFinishImage, savedFloorFinishes, shipDirection, shipRotation, shipViewKey, displayRotation, orientPoint, fortificationInstallPrices, airlockCandidates, ensureAirlocks, hazardMarkup, triangleCells, triangleOrientation, triangleError, triangleMarkup, hullSections, hullHp, hullUpgrade, hullDamage, hullUpgradeResizeCost, staticShieldActive, addonHost, attachments, effectiveThreshold, engineClearance, sicPrice, scramblePenalty, equipmentBonus, loadViewPreferences, saveViewPreferences, onViewPreferences, ASSET_VERSION, GRID_SIZE, HULL_COST, SIDES, fuelCatalog, resourceCounts, bridgeAddonPlacement, gridColumns, gridRows, gridSides, rectangleCells, outerSpace, segmentDefinition, placementParts, placementSquares, remapSquare, resizeZone, walkingMilliseconds, playWalkingAnimation, multiMountPlacement, hullSymmetry, installedItems, operational, oxygenEnabled, gravityEnabled, updateMovementGravity, requiresLandingStrip, capabilities, capabilityMarkup, catalog: Object.freeze(catalog), definition, componentDefinition, floorplanStyle, doorKey, blocksMovement, buildLayout, meshStepAllowed, meshRoute, boundaryMarkup, image, exteriorPlacement, mixedPlacement, exteriorError, edgePlacement, componentAtEdge, propulsion, masking, gravityFieldActive, cloaked, scaleRank, shipIconId, shipIcon, shipColor, shipHeading, sensorStats, firewallStats, exteriorFacing, surfaceMarkup, roomOxygen, viewDisabled, viewControls });
 }));

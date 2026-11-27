@@ -1,6 +1,6 @@
 const test=require('node:test'),assert=require('node:assert/strict'),maps=require('../ship-map-core'),walks=require('../ship-walking'),{CampaignApi}=require('../campaign-api');
 function fixture(){const records=new Map(),store={get:async c=>structuredClone(records.get(c)||null),create:async c=>(records.set(c.code,structuredClone(c)),true),save:async c=>records.set(c.code,structuredClone(c)),findByName:async()=>[]},api=new CampaignApi({store,storageMode:'test'});return {api,async call(path,body={},status=200){let result;await api.handle({method:'POST'},{},new URL('http://test/api/campaign/'+path),async()=>body,(_,s,data)=>{assert.equal(s,status,JSON.stringify(data));result=data;});return result;}};}
-function board(c){const ship=c.starships[0];require('../campaign-planets').place(c,{...c.starmaps.party,hex:c.starmaps.localPositions[ship.id].surfaceHex});return c;}
+function board(c){delete c.starmaps.characterWorldLocations;const ship=c.starships[0];require('../campaign-planets').place(c,{...c.starmaps.party,hex:c.starmaps.localPositions[ship.id].surfaceHex});return c;}
 test('walking is shared before arrival, advances without a player page and is saved at completion',async()=>{
  const f=fixture(),room=await f.call('showcase/start'),c=board(await f.api.campaign(room.code)),ship=c.starships[0],person=room.players[0],start=ship.characterLocations[person.id]||{square:ship.ship.gridCells[0],mesh:4};ship.characterLocations[person.id]=start;
  const dest={square:start.square,mesh:start.mesh===4?5:4};

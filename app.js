@@ -1799,7 +1799,7 @@ window.SACombatBridge = {
   action: async (...args)=>{
     if(!state?.practice)return action(...args);
     const body=args[0],unit=state.units.find(u=>u.id===body.id);
-    const route=body.action==='weaponCommand'&&body.kind==='unload-missiles'?'unload':{shipMaintenance:'power',operateCombatDoor:'door',operateAirlock:'airlock'}[body.action];if(!route)throw new Error('Combat actions are unavailable outside combat.');
+    const route=body.action==='weaponCommand'&&body.kind==='unload-missiles'?'unload':{shipMaintenance:'power',operateCombatDoor:'door',operateAirlock:body.landedAction?'landed-airlock':'airlock'}[body.action];if(!route)throw new Error('Combat actions are unavailable outside combat.');
     const response=await campaignRequest('/api/campaign/starship/'+route,{method:'POST',body:JSON.stringify({...body,starshipId:unit.location.starshipId,code:currentRoomCode,token:mode==='gm'?gmCampaignToken:campaignCharacterToken,characterId:unit.characterId||campaignCharacterId})});
     receiveCampaignUpdate(response.campaign);return response;
   },

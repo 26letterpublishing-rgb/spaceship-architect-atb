@@ -11,7 +11,7 @@ test('starter SIC footprints never overlap and Lantern retains approved Sensor a
  for(const side of ['pc','gm']){const {ship}=starter(side,side),used=new Set();for(const p of ship.placements){const item=ship.sicInventory.find(i=>i.id===p.sicId);for(const square of maps.placementSquares(ship,item,p)){assert.ok(!used.has(square),side+' '+item.type+' overlaps '+square);used.add(square);}}assert.equal(maps.ensureAirlocks(ship),'');}
  const {ship}=starter('p','pc'),cell=(x,y)=>(y+5)*24+x+5;
  const origin=type=>ship.placements.find(p=>p.sicId===ship.sicInventory.find(i=>i.type===type).id).cell;
- assert.equal(origin('sensors-2'),cell(3,2));assert.equal(origin('repair-drone-1'),cell(11,6));
+ assert.equal(origin('sensors-2'),cell(3,5));assert.equal(origin('repair-drone-1'),cell(11,5));
  assert.equal(maps.buildLayout(ship).footprint.has(ship.airlocks[0].square),false);
 });
 

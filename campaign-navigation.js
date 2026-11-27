@@ -3,7 +3,7 @@
 // ship capabilities, station checks and docking state as combat.
 const {randomUUID}=require('node:crypto'),maps=require('./ship-map-core'),power=require('./ship-power'),hex=require('./ship-distances'),space=require('./space-objects');
 const levels=['surface','orbit','system','galaxy'];
-const commands=new Set(['navigation','enterSystem','systemMove','orbit','descend','leavePlanet','systemPosition','undock','beamDown','beamAboard','loadGalaxy']);
+const commands=new Set(['hoverSurface','navigation','enterSystem','systemMove','orbit','descend','leavePlanet','systemPosition','undock','beamDown','beamAboard','loadGalaxy']);
 function state(c){const s=require('./campaign-starmaps').state(c);s.localPositions||={};s.localJourneys||={};s.navigation||={mode:'galaxy',allowed:{surface:true,orbit:true,system:true,galaxy:true}};require('./planet-grid-migration').ensure(c);return s;}
 function context(c,b){const s=state(c),map=s.maps.find(m=>m.id===b.mapId),star=map?.stars.find(x=>x.id===b.starId);if(!star)throw Error('Choose a star system.');return {s,map,star};}
 function objects(star){const sun={id:'object-star-'+star.id,kind:'sun',name:star.name,q:0,r:0,quantity:1,intensity:2};return star.system||[sun];}
@@ -12,7 +12,7 @@ function coords(b){if(!Number.isInteger(b.q)||!Number.isInteger(b.r)||Math.abs(b
 function accessible(s,level){return s.navigation.allowed?.[level]!==false;}
 function working(c,ship){require('./campaign-starmaps').travelRoom(c);return ship.currentHullHp!==0&&!ship.destroyedAt&&power.output(ship,require('./campaign-starmaps').travelRoom(c).units).en>=power.demand(ship);}
 function pilot(c,ship,auth){if(!auth.gm&&!require('./campaign-starmaps').canPilot(c,ship,auth.characterId))throw Error('Station on this ship’s Bridge first.');if(!working(c,ship))throw Error('Restore the ship’s power and hull first.');if(ship.ship.fieldState?.dockedIn)throw Error('Undock this ship first.');}
-function cancel(c,ship){const s=state(c);delete s.journeys[ship.id];delete s.localJourneys[ship.id];if(['activating','traveling'].includes(ship.ship.warpState?.phase))Object.assign(ship.ship.warpState,{phase:'exited',currentFuel:null});if(ship.navigation)Object.assign(ship.navigation,{phase:'stopped',speed:0,remaining:0});}
+function cancel(c,ship){const s=state(c);delete s.journeys[ship.id];delete s.localJourneys[ship.id];delete (s.hoverJourneys||{})[ship.id];if(['activating','traveling'].includes(ship.ship.warpState?.phase))Object.assign(ship.ship.warpState,{phase:'exited',currentFuel:null});if(ship.navigation)Object.assign(ship.navigation,{phase:'stopped',speed:0,remaining:0});}
 function follow(c,ship){const s=state(c);for(const other of c.starships.filter(x=>x.ship.fieldState?.dockedIn?.shipId===ship.id)){s.positions[other.id]=structuredClone(s.positions[ship.id]);if(s.localPositions[ship.id])s.localPositions[other.id]=structuredClone(s.localPositions[ship.id]);else delete s.localPositions[other.id];}}
 function normalizeFile(raw){
  if(raw?.format!=='sa2-galaxy'||raw.version!==1||!raw.map||!Array.isArray(raw.map.stars)||raw.map.stars.length>500)throw Error('Choose a valid Save Galaxy Map file (version 1).');
@@ -82,8 +82,9 @@ function command(c,b,auth){
   if(!p||p.starId!==star.id)s.localPositions[ship.id]={mapId:map.id,starId:star.id,q:0,r:4,phase:'system'};follow(c,ship);return true;
  }
  // Validate before placing a newly acquired ship in a planet-start campaign.
- if(s.localJourneys[ship.id])throw Error('Wait for the current movement to finish.');
+ if(s.localJourneys[ship.id]||s.hoverJourneys?.[ship.id])throw Error('Wait for the current movement to finish.');
  if(['descend','leavePlanet'].includes(b.kind)&&!gm){if(!ship.crewCharacterIds.some(id=>require('./campaign-starmaps').canPilot(c,ship,id)))throw Error('Station a character on this ship’s Bridge first.');pilot(c,ship,{...auth,gm:true});}else if(!['beamDown','beamAboard'].includes(b.kind))pilot(c,ship,auth);
+ if(b.kind==='hoverSurface'){require('./surface-hover').start(c,ship,b,auth);return true;}
  if(b.kind==='beamAboard'){require('./campaign-planet-transport').begin(c,b,auth);return true;}
  const startingPlanet=!p&&b.kind==='leavePlanet'&&s.navigation.mode==='surface'&&s.navigation.starId===star.id?objects(star).find(o=>o.id===s.navigation.planetId):null;
  const local=p||(startingPlanet?{mapId:map.id,starId:star.id,q:startingPlanet.q,r:startingPlanet.r,planetId:startingPlanet.id,phase:'surface'}:null);
@@ -109,6 +110,7 @@ function command(c,b,auth){
   if(leave&&s.party?.transport)throw Error('The party is on the surface without this ship. Beam aboard first.');
   if(leave&&s.party&&s.party.planetId!==local.planetId)throw Error('This ship is not at the party’s planet.');
   if(leave&&s.partyJourney)throw Error('Wait for surface movement to finish.');
+  if(leave)delete local.openGroundAirlocks;
   if(leave){s.viewEvent={id:randomUUID(),kind:'ascend',ownerId:characterId};s.positions[ship.id]={mapId:map.id,q:star.q,r:star.r};s.localPositions[ship.id]=local;s.localJourneys[ship.id]={kind:'ascend',flightStyle:maps.capabilities(ship).some(x=>x.key==='aerofoil'&&x.available)?'aerofoil':'hover',from:{q:local.q,r:local.r},to:{q:local.q,r:local.r},total:20,remaining:20,ownerId:characterId||'',clockAt:Date.now()};}
   else {delete local.surfaceHex;delete local.regionId;delete local.regionHex;s.localJourneys[ship.id]={kind:'descend',from:{q:local.q,r:local.r},to:{q:local.q,r:local.r},total:20,remaining:20,ownerId:characterId||'',clockAt:Date.now()};const entry=require('./atmospheric-entry').apply(require('./campaign-starmaps').travelRoom(c),ship,s.localJourneys[ship.id]);if(entry)require('./campaign-starmaps').note(c,entry.text,ship);}
  }else if(b.kind==='beamDown'){

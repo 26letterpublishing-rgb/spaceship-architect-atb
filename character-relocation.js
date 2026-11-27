@@ -31,6 +31,7 @@ function relocate(c,id,destinationId){
  }else location={...to,environment:to.planetId?'surface':'exterior',starshipId:'',square:null,mesh:4,stationed:false};
  c.starmaps||={};c.starmaps.characterWorldLocations||={};
  // A GM relocation detaches only this actor from the shared surface party.
+ delete (c.starmaps.characterJourneys||{})[id];
  c.starmaps.characterWorldLocations[id]={...location};
  for(const vessel of c.starships){delete (vessel.characterWalks||{})[id];if(vessel.characterLocations?.[id])vessel.characterLocations[id]=vessel===ship?{...location}:{...location,environment:location.environment==='starship'?'exterior':location.environment,starshipId:'',square:null};}
  if(pc&&ship){ship.crewCharacterIds=[...new Set([...(ship.crewCharacterIds||[]),id])];ship.characterLocations||={};ship.characterLocations[id]=location;}

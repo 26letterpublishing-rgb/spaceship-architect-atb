@@ -231,3 +231,11 @@
 .sa-sic-impairment-count{position:absolute;left:3px;bottom:3px;z-index:17;display:none;gap:2px;pointer-events:none;line-height:0}
 .show-labels .sa-sic-impairment-count{display:flex}
 .sa-sic-bullet-hole{display:block;width:8px;height:8px;flex:none;border-radius:50%;background:radial-gradient(circle at 52% 52%,#080b0e 0 38%,#363f47 42% 55%,#b0b7bc 60% 69%,#444c53 74% 82%,transparent 86%);box-shadow:0 1px 1px #0009}
+
+.sa-floor-finish { position: absolute; inset: 0; background-size: 100% 100%; pointer-events: none; }
+.hull-view .sa-floor-finish,
+.sa-snapshot-ready.high-resolution:not(.hull-view):not(.placement-active):not(.hull-painting) .sa-floor-finish { display: none; }
+.floor-finish-tool { display: flex; flex-wrap: wrap; align-items: center; gap: .4em; margin-block: .5em; }
+.floor-finish-tool select { max-width: 100%; }
+.ship-details-view .floor-finish-tool { display: none; }
+@media (max-width: 820px) { .floor-finish-tool { display: none; } }

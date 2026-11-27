@@ -98,6 +98,7 @@ function constructionState(source) {
     fabricationState: JSON.parse(JSON.stringify(source?.fabricationState||null)),
     resourceReceipts: [...(source?.resourceReceipts||[])],
     originOffset: Number.isInteger(source?.originOffset)?source.originOffset:0,
+    floorFinishes: window.SAShipMap.savedFloorFinishes(source),
     triangleCells: window.SAShipMap.triangleCells(source||{}),
     gridCells: Array.isArray(source?.gridCells)
       ? [...new Set(source.gridCells.filter((value) => Number.isInteger(value) && value >= 0 && value < window.SAShipMap.gridColumns(source||{}) * window.SAShipMap.gridRows(source||{})))].sort((a, b) => a - b)
@@ -242,6 +243,7 @@ function restoreWorkingState(state) {
   GRID_SIZE=window.SAShipMap.gridColumns(restored);splitPlacement=null;
   draft.groupCredits = restored.groupCredits;
   draft.zoneRows = restored.zoneRows;
+  draft.floorFinishes = restored.floorFinishes;
   draft.airlocks=restored.airlocks;draft.gridCells = restored.gridCells;draft.triangleCells=restored.triangleCells;
   draft.sicInventory = restored.sicInventory;
   draft.placements = restored.placements;
@@ -537,6 +539,51 @@ function removePlacedSic(placement) {
   renderAll();
 }
 let triangleHullMode=false,airlockBuildMode=false,airlockOperation="add",airlockToMove=null;
+let floorFinishPicker;
+function renderFloorFinishTool() {
+  const actions = document.querySelector('.desktop-sheet .construction-actions');
+  if (!actions || VIEW_ONLY_MODE) return;
+  if (!floorFinishPicker) {
+    const label = document.createElement('label');
+    label.className = 'floor-finish-tool';
+    label.append('Floor finish ');
+    floorFinishPicker = document.createElement('select');
+    floorFinishPicker.add(new Option('Choose...', ''));
+    floorFinishPicker.add(new Option('Hallway (default)', 'hallway'));
+    for (const [id, [name]] of Object.entries(window.SAShipMap.floorFinishes)) {
+      floorFinishPicker.add(new Option(name, id));
+    }
+    label.append(floorFinishPicker);
+    actions.before(label);
+    floorFinishPicker.onchange = () => {
+      if (!floorFinishPicker.value) return;
+      triangleHullMode = airlockBuildMode = false;
+      document.querySelectorAll('[data-triangle-hull]').forEach(box => { box.checked = false; });
+      mapView.mode = 'build';
+      cancelPlacement();
+      showMessage('Click an empty full hull square to apply this floor finish.');
+    };
+  }
+  if (selectedSic() || triangleHullMode || airlockBuildMode || mapView.mode !== 'build' || document.body.classList.contains('ship-details-view')) {
+    floorFinishPicker.value = '';
+  }
+}
+
+function applyFloorFinish(index) {
+  if (!draft.gridCells.includes(index) || placementAt(index)) {
+    showMessage('Choose an empty full hull square.', 'error');
+    return;
+  }
+  const finish = floorFinishPicker.value;
+  floorFinishPicker.value = '';
+  if ((draft.floorFinishes?.[index] || 'hallway') === finish) return;
+  rememberForUndo();
+  if (finish === 'hallway') delete draft.floorFinishes[index];
+  else (draft.floorFinishes ||= {})[index] = finish;
+  saveDraft();
+  renderAll();
+}
+
 function toggleHullCell(index) {
   if(airlockBuildMode){editAirlock(index);return;}
   if(triangleHullMode){toggleTriangleHull(index);return;}
@@ -547,6 +594,7 @@ function toggleHullCell(index) {
   if(window.SAShipMap.triangleCells(draft).includes(index)){showMessage('Remove the triangle before purchasing a normal hull square here.','error');return;}
   if (hull.has(index)) hull.delete(index); else hull.add(index);
   const issue=window.SAShipMap.triangleError({...draft,gridCells:[...hull]});if(issue){showMessage(issue,'error');return;}
+  if (!hull.has(index) && draft.floorFinishes) delete draft.floorFinishes[index];
   draft.gridCells = [...hull].sort((a, b) => a - b);
   saveDraft(); renderAll();
 }
@@ -559,6 +607,7 @@ function paintHullCell(index) {
   hullPaint.visited.add(index);
   const hull = new Set(draft.gridCells);
   if (hullPaint.mode === "add") hull.add(index); else hull.delete(index);
+  if (!hull.has(index) && draft.floorFinishes) delete draft.floorFinishes[index];
   draft.gridCells = [...hull].sort((a, b) => a - b);
   shipGrids.forEach((grid) => {
     const cell = grid.querySelector(`[data-grid-index="${index}"]`);
@@ -570,7 +619,7 @@ function paintHullCell(index) {
 }
 
 function beginHullPaint(index, event) {
-  if(triangleHullMode||airlockBuildMode)return;
+  if(triangleHullMode||airlockBuildMode||floorFinishPicker?.value)return;
   if (document.body.classList.contains('ship-details-view')) return;
   if (window.matchMedia("(max-width: 820px)").matches || mapView.mode !== "build" || selectedSic() || placementAt(index)) return;
   event.preventDefault();
@@ -594,6 +643,7 @@ function handleGridClick(index, cell, mobile) {
   if (document.body.classList.contains('ship-details-view')) return;
   validation = { errors: [], cells: new Set() };
   if (mapView.mode !== "build") return;
+  if (!mobile && floorFinishPicker?.value) { applyFloorFinish(index); return; }
   if (!selectedSic()) { toggleHullCell(index); return; }
   if (mobile) { mobilePreviewCell = index; previewPlacement(index, cell); renderMobilePlacement(); return; }
   placeSelectedSic(index);
@@ -1095,6 +1145,7 @@ function renderAll() {
 
   if(splitPlacement&&(selectedSicId!==splitPlacement.id||!selectedSic()||selectedSic().storage||selectedSic().pendingDisposition))splitPlacement=null;
   buildConstructionZone();installTriangleControls();
+  renderFloorFinishTool();
   [...document.querySelectorAll('[data-ship-direction]'),...(enlargedShipInterior?.directionControls||[]).flatMap(({node})=>[...node.querySelectorAll('[data-ship-direction]')])].forEach(e=>e.value=String(window.SAShipMap.shipDirection(draft)));
   renderGridCells();
   if(splitPlacement){const item=selectedSic(),part=window.SAShipMap.segmentDefinition(item,'interior'),cells=splitPlacement.cells||window.SAShipMap.rectangleCells(draft,splitPlacement.cell,part.width,part.height);for(const n of cells)for(const grid of shipGrids)grid.querySelector(`[data-grid-index="${n}"]`)?.classList.add('split-interior-preview');}
@@ -1538,7 +1589,7 @@ async function refreshLinkedCampaign() {
   }
   const latest=linkedCampaignState?.starships?.find(s=>s.id===draft.id);
   if(latest && !confirmingConstruction && draft.campaignLink && (latest.buildRevision||0)!==(draft.campaignLink.buildRevision||0)){
-    draft={...draft,...clone(latest.ship),confirmed:constructionState(latest.ship),campaignLink:{...draft.campaignLink,buildRevision:latest.buildRevision||0}};selectedSicId=null;undoState=null;saveDraft();document.body.classList.add("ship-details-view");applyDraftToUi();renderAll();showMessage("Another crew member confirmed changes. Your editor has closed and the latest ship is displayed. Reopen Upgrade to edit again.","error");if(parent!==window)parent.postMessage({type:"sa-ship-editor-exit",message:"Another crew member confirmed ship changes. Your editor has closed; reopen Upgrade to edit the latest ship."},location.origin);
+    draft={...draft,...clone(latest.ship),floorFinishes:window.SAShipMap.savedFloorFinishes(latest.ship),confirmed:constructionState(latest.ship),campaignLink:{...draft.campaignLink,buildRevision:latest.buildRevision||0}};selectedSicId=null;undoState=null;saveDraft();document.body.classList.add("ship-details-view");applyDraftToUi();renderAll();showMessage("Another crew member confirmed changes. Your editor has closed and the latest ship is displayed. Reopen Upgrade to edit again.","error");if(parent!==window)parent.postMessage({type:"sa-ship-editor-exit",message:"Another crew member confirmed ship changes. Your editor has closed; reopen Upgrade to edit the latest ship."},location.origin);
   }
   renderCampaignLink();
   renderLiveStats();
@@ -1911,7 +1962,7 @@ function renderVisibleMapControls(){
     toolbar.querySelectorAll('[data-map-display]').forEach(input=>{const key=input.dataset.mapDisplay;input.disabled=window.SAShipMap.viewDisabled(mapView,key);input.checked=Boolean(mapView[key])&&!input.disabled;input.closest('label').title=input.disabled?'Hidden while Hull view is active. Turn Hull off to restore your interior settings.':'';});
   }
 }
-var embeddedMove=null;
+var embeddedMove=null,embeddedLandedHatch=null;
 function renderEmbeddedMovement(){
   if(!pageParameters.has('embeddedRecord'))return;
   for(const grid of shipGrids){
@@ -1948,6 +1999,16 @@ function renderEmbeddedMovement(){
     const away=linkedCampaignState?.starships.find(s=>s.id===draft.id)?.surfaceAwayCharacterIds?.includes(own);
     controls.querySelector('[data-action=begin]').disabled=Boolean(away||embeddedMove?.submitting);controls.querySelector('[data-action=keyboard]').disabled=Boolean(away||embeddedMove?.submitting);
     const walking=Boolean(linkedCampaignState?.starships.find(s=>s.id===draft.id)?.characterWalks?.[own]);
+    for(const kind of ['hatch','leave']){
+      let button=controls.querySelector('[data-ground-control="'+kind+'"]');
+      if(!button){
+        button=document.createElement('button');button.type='button';button.dataset.groundControl=kind;controls.append(button);
+        button.onclick=()=>{if(!embeddedLandedHatch||embeddedMove)return;const {airlockId,site,open}=embeddedLandedHatch;
+          parent.postMessage({type:'sa-landed-hatch',airlockId,site,operation:kind==='leave'?'leave':open?'close':'open'},location.origin);};
+      }
+      button.hidden=!embeddedLandedHatch||Boolean(embeddedMove)||kind==='leave'&&!embeddedLandedHatch.open;
+      button.textContent=kind==='leave'?'Leave Ship':embeddedLandedHatch?.open?'Close Airlock':'Open Airlock';
+    }
     controls.querySelector('[data-action=begin]').textContent=walking?'Stop Walking':'Move';
     const seat=loc&&window.SAShipMap.buildLayout(draft).footprint.get(Number(loc.square));
     const onSeat=embeddedStationState?.seated??seat?.stations.some(s=>s.x===seat.column&&s.y===seat.row&&s.mesh===Number(loc.mesh));
@@ -1984,7 +2045,7 @@ function renderEmbeddedMovement(){
 window.addEventListener('message',event=>{
   if(event.origin!==location.origin||event.source!==parent||event.data?.type!=='sa-ship-move-preview'||!pageParameters.has('embeddedRecord'))return;
   const beginningMove=!embeddedMove&&event.data.move;
-  embeddedMove=event.data.move;let changed=false;
+  embeddedMove=event.data.move;embeddedLandedHatch=event.data.landedHatch||null;let changed=false;
   if(beginningMove&&!embeddedKeyboardMode)requestAnimationFrame(focusShipCharacter);
   for(const key of ['labels','walls','stations','highResolution','combatMesh','hull'])if(typeof event.data.view?.[key]==='boolean'&&mapView[key]!==event.data.view[key]){mapView[key]=event.data.view[key];changed=true;}
   if(changed)renderAll();else renderEmbeddedMovement();

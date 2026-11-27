@@ -47,3 +47,25 @@ test('confirmed over-capacity shrink reserves traveler locations before disposab
  P.command(f.c,{...f.args,kind:'planetType',size:'moon',terrain:'temperate',confirmResize:true},f.auth);
  const w=f.star.surfaces.p,to=f.c.starmaps.party.hex;assert.ok(T.validHex(to,false,'moon'));assert.equal(f.c.starmaps.localPositions.ship.surfaceHex,to);assert.equal(w.hexes[to].label,'City '+end);assert.equal(Object.keys(w.hexes).length,300);assert.equal(Object.keys(w.resizeBackup.world.hexes).length,4800);
 });
+test('authored Region scale uses the exact parent hex and rejects over-limit edits atomically',()=>{
+ const {c,world,args,auth}=fixture();
+ const save=(kind,hex,body)=>P.command(c,{...args,kind,hex,...body},auth);
+ save('planetHex','80',{hexDistanceMetres:1000});save('planetHex','81',{hexDistanceMetres:40});
+ save('planetRegion','80',{name:'East',hexDistanceMetres:500});save('planetRegion','81',{name:'West',hexDistanceMetres:19});
+ let prior=structuredClone(world);
+ assert.throws(()=>save('planetRegion','80',{name:'Rejected',hexDistanceMetres:500.001}),/half/);
+ assert.throws(()=>save('planetRegion','81',{hexDistanceMetres:21}),/half/);
+ assert.throws(()=>save('planetHex','80',{hexDistanceMetres:999}),/half/);
+ assert.throws(()=>save('planetRegion','82',{hexDistanceMetres:4000.001}),/half/);
+ assert.deepEqual(world,prior);
+ save('planetRegion','80',{hexDistanceMetres:499.9});save('planetRegion','82',{name:'Unspecified'});
+ const restored=P.normalizeWorld(structuredClone(world),'p');
+ assert.equal(restored.hexes['80'].hexDistanceMetres,1000);assert.equal(restored.regions['80'].hexDistanceMetres,499.9);
+ assert.equal(restored.regions['82'].hexDistanceMetres,undefined);
+ save('planetType','82',{terrain:'temperate',hexDistanceMetres:6000});
+ save('planetRegion','82',{hexDistanceMetres:3000});
+ assert.throws(()=>save('planetType','82',{terrain:'temperate',hexDistanceMetres:5999}),/half/);
+ assert.equal(world.hexDistanceMetres,6000);
+ assert.equal(world.hexes['80'].hexDistanceMetres,1000);
+ assert.equal(P.normalizeWorld(world,'p').hexDistanceMetres,6000);
+});

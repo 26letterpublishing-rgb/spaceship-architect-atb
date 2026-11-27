@@ -20,6 +20,7 @@ test('out-of-combat evacuation creates rescue time, preserves exterior location 
  await act({action:'setHardPaused',paused:false,expectedEncounterId:original},409);
  // Opening an airlock outside combat also starts rescue time, after confirmation only.
  let reset=await get(`campaign/backup?code=${code}&token=${token}`),v=reset.campaign.starships[0];v.ship.fieldState={};v.ship.airlockStates={};v.ship.airlocks=[];const maps=require('../ship-map-core');maps.ensureAirlocks(v.ship);const hatch=v.ship.airlocks[0];v.characterLocations={[person.id]:{square:hatch.square,mesh:4,stationed:false}};reset.campaign.encounter=null;
+ reset.campaign.starmaps.localPositions[v.id].phase = 'orbit';
  await post('campaign/restore',{code,token,backup:reset});
  await post('campaign/starship/airlock',{code,token,characterId:person.id,starshipId:v.id,airlockId:hatch.id},409);
  assert.equal((await state()).hasEngagedClock,false);

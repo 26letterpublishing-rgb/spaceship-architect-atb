@@ -5,7 +5,7 @@ const perspectives = document.querySelector("#showcasePerspectives");
 const resetButton = document.querySelector("#resetShowcase");
 const backButton = document.querySelector("#showcaseBack");
 let room = null;
-const roomSessionKey = 'sa-explore-room';
+const roomSessionKey = 'sa-explore-room-v2';
 
 function clearShowcaseSession() {
   sessionStorage.removeItem(roomSessionKey);
@@ -99,7 +99,7 @@ async function startShowcase(reset = false) {
     sessionStorage.setItem(`sa-gm-token-${room.code}`, room.gmToken);
     room.players.forEach((player) => sessionStorage.setItem(`sa-character-token-${room.code}-${player.id}`, player.token));
     renderPerspectives();
-    const player = room.players.find(player => player.id === room.perspective);
+    const player = room.players.find(player => player.id === room.perspective) || (!room.perspective ? room.players[0] : null);
     showPerspective(player ? 'player' : 'gm', player);
   } catch (error) {
     statusNode.classList.add("error");

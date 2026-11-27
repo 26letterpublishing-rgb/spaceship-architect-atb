@@ -450,12 +450,16 @@ function applyConditionalDelivery(campaign, record, action) {
 function normalizeStarshipRecord(raw) {
   const source = raw && typeof raw === "object" ? raw : {};
   const ship = source.ship && typeof source.ship === "object" ? clone(source.ship) : {};
+  delete ship.openGroundAirlocks; // Presentation of the current stop, never a hull design field.
   const cleanCells = Array.isArray(ship.gridCells) ? [...new Set(ship.gridCells.filter((value) => Number.isInteger(value) && value >= 0 && value < SHIP_MAP.gridColumns(ship)*SHIP_MAP.gridRows(ship)))].slice(0, 400) : [];
   const cleanPlacements = Array.isArray(ship.placements) ? ship.placements.filter((entry) => {
     const item=ship.sicInventory?.find(item=>item.id===entry?.sicId),def=SHIP_MAP.definition(item?.type);
     return item&&(def.hullSystem?cleanCells.length>0:def.multiMount?SHIP_MAP.multiMountPlacement(ship,item,entry.mountCells):def.mixed?SHIP_MAP.mixedPlacement(ship,item,entry.cell,entry.exteriorCell):cleanCells.includes(entry.cell)||(def.exterior&&SHIP_MAP.exteriorPlacement(ship,item.type,entry.cell,item.id)));
   }).slice(0,400).map(entry=>({sicId:String(entry.sicId).slice(0,120),cell:SHIP_MAP.definition(ship.sicInventory.find(i=>i.id===entry.sicId)?.type).hullSystem&&!cleanCells.includes(entry.cell)?cleanCells[0]:entry.cell,...(Number.isInteger(entry.exteriorCell)?{exteriorCell:entry.exteriorCell}:{}),...(Array.isArray(entry.mountCells)?{mountCells:[...entry.mountCells]}:{})})) : [];
   ship.gridCells = cleanCells;ship.triangleCells=SHIP_MAP.triangleCells(ship);
+  const finishes = SHIP_MAP.savedFloorFinishes(ship);
+  if (finishes) ship.floorFinishes = finishes;
+  else delete ship.floorFinishes;
   ship.placements = cleanPlacements;
   ship.sicInventory = Array.isArray(ship.sicInventory) ? ship.sicInventory.slice(0, 400) : [];
   for(const item of ship.sicInventory)if(SHIP_MAP.definition(item.type).hullUpgrade)item.purchasePrice=SHIP_MAP.sicPrice(item,ship);
@@ -626,6 +630,7 @@ function normalizeCampaign(raw) {
   campaign.itemTransactions = Array.isArray(campaign.itemTransactions) ? campaign.itemTransactions.slice(-250) : [];
   campaign.privateNotes = (Array.isArray(campaign.privateNotes) ? campaign.privateNotes : []).filter((n,i,all)=>n.persistent||i>=all.length-1000).map((note) => ({
     id: String(note?.id || uid("note")),
+    ...(note?.direction==="to-character" && ["system","travel-skip-arrival"].includes(note.kind) && typeof note.boardedShipId==="string" ? {boardedShipId:note.boardedShipId} : {}),
     ...(note?.kind === 'system' && typeof note.travelEventId === 'string' && /^[0-9a-f-]{36}$/i.test(note.travelEventId) ? {travelEventId: note.travelEventId} : {}),
     characterId: String(note?.characterId || ""),
     characterName: String(note?.characterName || "").slice(0, 80),
@@ -633,7 +638,7 @@ function normalizeCampaign(raw) {
     senderName: String(note?.senderName || "").slice(0,80),
     direction: note?.direction === "to-gm" ? "to-gm" : "to-character",
     persistent: Boolean(note?.persistent),
-    kind: ["informant-contacts", "death-review", "surface-travel", "system", "award", "damage", "roll-request", "prompt-result", "session-end", "science-choice", "item-transaction", "item-activity", "recharge", "reverence-gift-request", "reverence-spent", "exertion-spent", "rest-request", "angiluros-craft-request"].includes(note?.kind) ? note.kind : "message",
+    kind: ["informant-contacts", "death-review", "surface-travel", "travel-skip-arrival", "system", "award", "damage", "roll-request", "prompt-result", "session-end", "science-choice", "item-transaction", "item-activity", "recharge", "reverence-gift-request", "reverence-spent", "exertion-spent", "rest-request", "angiluros-craft-request"].includes(note?.kind) ? note.kind : "message",
     choices: Array.isArray(note?.choices) ? note.choices.map(String).slice(0, 8) : [],
     rollRequestId: String(note?.rollRequestId || ""),
     awardId: String(note?.awardId || ""),
@@ -929,6 +934,7 @@ class CampaignApi {
             if (receipt.minutes !== minutes) throw new Error("This time request was already used for a different duration.");
             return receipt;
           }
+          if (this.travelSkips?.has(code)) throw new Error("Wait for Skip Travel Time to finish before passing time.");
           if (!this.canPassTime(code)) throw new Error("End combat before passing campaign time.");
           const next = clone(campaign);
           const restNote=restRequest&&next.privateNotes.find(n=>n.id===restRequest.noteId&&n.kind==='rest-request');
@@ -965,6 +971,7 @@ class CampaignApi {
             for(const note of next.privateNotes.filter(n=>n.kind==='rest-request'&&n.requestStatus==='pending'&&targets.some(r=>r.id===n.characterId))){note.requestStatus='approved';note.requestResolvedAt=now;note.readAt||=now;}
           }
           next.elapsedMinutes = (Number(next.elapsedMinutes) || 0) + elapsed;
+          require('./planet-travel').advanceWalks(next,false);
           next.timeReceipts = [...(next.timeReceipts || []), result].slice(-200);
           next.revision = (Number(next.revision) || 1) + 1;
           next.updatedAt = new Date().toISOString();
@@ -1028,18 +1035,73 @@ class CampaignApi {
     return {notices:require('./fleet-status').project(room||{starships:ships,units:[],encounterEndedAt:true},session),ships:OXYGEN.project(ships,{gm:session?.role==='gm',characterId:session?.role==='character'?session.characterId:null,paused}),combat};
   }
 
+  stopTravelSkip(campaign) {
+    if(!this.travelSkips?.delete(campaign.code))return;
+    const tick=this.universeTicks?.get(campaign.code);
+    if(tick)tick.rate=0;
+  }
+
+  async startTravelSkip(campaign,expectedArrival,now=Date.now()) {
+    const code=campaign.code;
+    const eligibleArrival=()=>{
+      if(this.saveQueues.has(code))throw Error('Wait for the current campaign update.');
+      if(this.travelSkips?.has(code))throw Error('Travel time is already accelerated.');
+      if(!this.canPassTime(code)||this.clockPacket(campaign,now).rate!==1)throw Error('Resume the campaign clock outside combat before skipping travel time.');
+      const next=require('./planet-travel').nextArrival(campaign);
+      if(!next||next.id!==expectedArrival)throw Error('The next arrival has changed. Check the active trips.');
+      return next;
+    };
+    eligibleArrival();
+    await this.tickUniverse(campaign,now);
+    // Settling the ordinary clock can itself finish the selected journey.
+    const next=eligibleArrival();
+    this.travelSkips||=new Map();
+    this.travelSkips.set(code,{arrivalId:next.id,rate:Math.max(1,next.remaining/5)});
+    Object.assign(this.universeTicks.get(code),{at:now,rate:this.travelSkips.get(code).rate});
+    await this.broadcast(code,campaign);
+  }
+
   clockPacket(campaign,now=Date.now()) {
     const online=[...(this.clients.get(campaign.code)||[])].some(c=>this.gmSession(c.token,campaign.code));
     const combat=!this.canPassTime(campaign.code),room=this.liveEncounter(campaign.code)||campaign.encounter;
-    return {elapsedMinutes:Number(campaign.elapsedMinutes)||0,universeClock:clone(campaign.universeClock||{}),rate:require('./universe-clock').rate(campaign,online&&(!combat||!this.universePaused(campaign.code)),combat,room),serverNow:now};
+    const clock=require('./universe-clock'),rate=clock.rate(campaign,online&&(!combat||!this.universePaused(campaign.code)),combat,room);
+    const packet={elapsedMinutes:Number(campaign.elapsedMinutes)||0,universeClock:clone(campaign.universeClock||{}),rate,serverNow:now};
+    const skip=this.travelSkips?.get(campaign.code);
+    if(skip&&rate===1&&!combat){
+      const next=require('./planet-travel').nextArrival(campaign);
+      if(next?.id===skip.arrivalId){
+        packet.skipRemaining=next.remaining;
+        packet.rate=skip.rate;
+      }
+    }
+    return packet;
   }
   async tickUniverse(campaign,now=Date.now()) {
     this.universeTicks||=new Map();
     const packet=this.clockPacket(campaign,now),old=this.universeTicks.get(campaign.code);
     if(this.saveQueues.has(campaign.code))return;
-    this.universeTicks.set(campaign.code,{at:now,rate:packet.rate,saved:old?.saved||now});
-    if(old&&old.rate&&packet.rate){campaign.elapsedMinutes=(Number(campaign.elapsedMinutes)||0)+Math.max(0,(now-old.at)/1000)*Math.min(old.rate,packet.rate)/60;}
-    for(const client of this.clients.get(campaign.code)||[])writeEvent(client.response,'universe-clock',this.clockPacket(campaign,now));
+    if(packet.skipRemaining==null)this.stopTravelSkip(campaign);
+    const tick={at:now,rate:packet.rate,saved:old?.saved||now};
+    this.universeTicks.set(campaign.code,tick);
+    if(old?.rate&&packet.rate){
+      const elapsed=Math.max(0,(now-old.at)/1000)*Math.min(old.rate,packet.rate);
+      const step=Math.min(elapsed,packet.skipRemaining??Infinity);
+      campaign.elapsedMinutes=(Number(campaign.elapsedMinutes)||0)+step/60;
+      if(step===packet.skipRemaining)this.travelSkips.delete(campaign.code);
+    }
+    const travel=require('./planet-travel'),combat=!this.canPassTime(campaign.code);
+    const active=Object.keys(campaign.starmaps?.characterJourneys||{}).length>0||Object.keys(campaign.starmaps?.hoverJourneys||{}).length>0;
+    const arrived=active&&travel.advanceWalks(campaign,combat||old?.combat===true,packet.skipRemaining!=null);
+    const updated=this.clockPacket(campaign,now);
+    tick.rate=updated.rate;tick.combat=combat;
+    for(const client of this.clients.get(campaign.code)||[]){
+      writeEvent(client.response,'universe-clock',updated);
+      if(active){
+        const session=this.session(client.token,campaign.code);
+        writeEvent(client.response,'surface-walks',{surfaceHovers:require('./surface-hover').packet(campaign,session?.role==='gm',session?.characterId),walkers:travel.walkers(campaign,session?.role==='gm',session?.role==='character'?session.characterId:null),rate:combat?0:updated.rate,skipRemaining:updated.skipRemaining});
+      }
+    }
+    if(arrived){this.universeTicks.get(campaign.code).saved=now;await this.save(campaign);return;}
     if(old&&(old.rate||packet.rate)&&now-old.saved>=5000){this.universeTicks.get(campaign.code).saved=now;await this.save(campaign,{broadcast:false});}
   }
   async tickEnvironment(now=Date.now()){
@@ -1093,7 +1155,12 @@ class CampaignApi {
     const ownId = session?.role === "character" ? session.characterId : null;
     const connectedIds = new Set(this.connectedCharacterIds(campaign.code));
     const notesByCharacter = new Map();
-    for (const note of campaign.privateNotes) {
+    // The map projects a boarding receipt only to its owner. Inbox contents stay unchanged.
+    const inboxNotes=campaign.privateNotes.map(note=>{
+      if(!note.boardedShipId)return note;
+      const {boardedShipId,...visible}=note;return visible;
+    });
+    for (const note of inboxNotes) {
       if (!notesByCharacter.has(note.characterId)) notesByCharacter.set(note.characterId, []);
       notesByCharacter.get(note.characterId).push(note);
     }
@@ -1104,6 +1171,7 @@ class CampaignApi {
         : [];
     return {
       universe: this.clockPacket(campaign),
+      nextTravelArrivalId:gm?require('./planet-travel').nextArrival(campaign)?.id:undefined,
       elapsedMinutes:Number(campaign.elapsedMinutes)||0,
       moduleSwitches:gm?clone(campaign.moduleSwitches||{}):undefined,
       shops: SHOPS.view(campaign,gm,campaign.characters.find(r=>r.id===ownId)?.character),
@@ -1174,7 +1242,7 @@ class CampaignApi {
             }
           : undefined,
       joinRequests: gm ? clone(campaign.joinRequests.filter((request) => request.status === "pending")) : undefined,
-      inbox: gm ? clone(gmInboxNotes(campaign.privateNotes)) : undefined,
+      inbox: gm ? clone(gmInboxNotes(inboxNotes)) : undefined,
       characters: campaign.characters.map((record) => ({
         ...publicCharacter(record, {
           gm,
@@ -1191,6 +1259,8 @@ class CampaignApi {
           const live=this.liveEncounter(campaign.code)||campaign.encounter;
           if(campaign.showcase&&session?.compactShowcase&&!session.loadedShipIds?.includes(record.id)&&!record.crewCharacterIds?.includes(ownId)&&!live?.starships?.some(s=>s.id===record.id)){if(!showcaseSummaryCache.has(record.ship))showcaseSummaryCache.set(record.ship,SHIP_POWER.output(record,[]));return {id:record.id,title:record.title,constructionCost:require('./ship-budget').cost(record.ship||{}),controlType:record.controlType,crewCharacterIds:record.crewCharacterIds,crewNpcUnitIds:record.crewNpcUnitIds,characterLocations:record.characterLocations,lazyLayout:true,sensorSummary:SHIP_MAP.sensorStats(record),powerSummary:showcaseSummaryCache.get(record.ship),hullCount:record.ship.gridCells.length,ship:{title:record.title,class:record.ship.class,mapColor:record.ship.mapColor,mapIcon:record.ship.mapIcon,warpState:record.ship.warpState?Object.fromEntries(['phase','remaining','targetLY','traveledLY'].map(key=>[key,record.ship.warpState[key]])):undefined,gridCells:[],placements:[],sicInventory:[],maximumHullHp:record.ship.maximumHullHp}};}
           const visible=publicStarship(record,{campaign,gm});visible.surfaceTerrain=require('./planet-boarding').terrainAt(campaign,record);visible.surfaceAwayCharacterIds=campaign.characters.filter(r=>record.characterLocations?.[r.id]?.environment==='surface').map(r=>r.id);if(campaign.interfaceVersion==='0.3'&&!campaign.showcase){visible.ship.groupCredits=campaign.shipCredits;visible.ship.allowCreditDebt=campaign.sessionNumber===0;if(visible.ship.confirmed)visible.ship.confirmed.groupCredits=campaign.shipCredits;}if(!gm&&session?.role!=='viewer'&&!record.crewCharacterIds?.includes(ownId)){delete visible.ship.cleanserState;delete visible.ship.atmosphereState;delete visible.ship.cloakState;delete visible.ship.crewRoomState;delete visible.ship.fabricationState;delete visible.ship.fieldState;delete visible.ship.droneState;delete visible.ship.probeState;}
+          const groundPosition=campaign.starmaps?.localPositions?.[record.id];
+          if(groundPosition?.phase==='surface'&&this.canPassTime(campaign.code))visible.ship.openGroundAirlocks=[...(groundPosition.openGroundAirlocks||[])];
           const encounter=this.liveEncounter(campaign.code)||campaign.encounter;
           const interiorRoom=encounter?.hasEngagedClock&&!encounter.encounterEndedAt?encounter:transitRoom(campaign);const interiorShip=interiorRoom.starships.find(s=>s.id===record.id)||record;require('./ship-intruders').reconcile(interiorRoom);visible.intrudersDetected=Boolean(interiorShip.ship.intruderState?.detected?.length);visible.interiorOccupants=(interiorRoom.units||[]).filter(u=>u.team==='npc'&&u.location?.starshipId===record.id&&(gm||require('./ship-intruders').visible(interiorRoom,interiorShip,u)&&require('./combat-arena').isVisible(interiorRoom,u))).map(u=>({id:u.id,team:u.team,name:u.characterName,color:u.color,raceId:u.raceId,raceType:u.raceType,iconRace:u.iconRace,iconVariant:u.iconVariant,currentHp:u.currentHp,location:clone(u.location)}));
           const shieldSource=encounter?.starships?.find(ship=>ship.id===record.id);
@@ -1440,7 +1510,7 @@ class CampaignApi {
         clearInterval(heartbeat);
         set.delete(client);
         const latest=this.campaignCache.get(code)||campaign;
-        const clockTick=this.universeTicks?.get(code);if(clockTick)clockTick.rate=this.clockPacket(latest).rate;
+        const clockTick=this.universeTicks?.get(code);if(clockTick){clockTick.rate=this.clockPacket(latest).rate;if(!clockTick.rate)this.stopTravelSkip(latest);}
         void this.save(latest,{broadcast:false}).catch(()=>{});
         void this.broadcast(code).catch(()=>{});
       });
@@ -1552,7 +1622,9 @@ class CampaignApi {
       const encounterTemplate = clone(normalized.encounter);
       normalized.encounter.encounterEndedAt = Date.now();
       normalized.encounter.log = [];
-      require('./planet-boarding').startExplore(normalized);
+      const boarding=require('./planet-boarding');
+      boarding.startExplore(normalized);
+      boarding.seedExploreWalkers(normalized);
       this.showcases.set(showcaseCode, { campaign: normalized, encounterTemplate, expiresAt: Date.now() + SHOWCASE_LIFETIME_MS });
       this.campaignCache.set(showcaseCode, normalized);
       this.restoreEncounter(showcaseCode, normalized.encounter);
@@ -1936,11 +2008,20 @@ class CampaignApi {
       return true;
     }
 
-    if(path==='/api/campaign/starship/airlock'&&req.method==='POST'){
+    if(['/api/campaign/starship/airlock','/api/campaign/starship/landed-airlock'].includes(path)&&req.method==='POST'){
       try {
       const gm=Boolean(this.gmSession(token,code)),characterId=String(body.characterId||'');
       if(!gm&&!this.characterSession(token,code,characterId)){sendJson(res,403,{error:'Choose your own character.'});return true;}
       let room=this.canPassTime(code)?transitRoom(campaign):this.liveEncounter(code);let unit=room.units.find(u=>characterId&&u.characterId===characterId||gm&&u.id===body.id);
+      const ship=campaign.starships.find(s=>s.id===body.starshipId);
+      if(path.endsWith('/landed-airlock')||room.outsideCombat&&campaign.starmaps?.localPositions?.[ship?.id]?.phase==='surface'){
+        if(!room.outsideCombat)throw Error('Landed airlock controls are unavailable during combat.');
+        if(!unit?.characterId)throw Error('Choose an occupant aboard this ship.');
+        const landedAction=path.endsWith('/landed-airlock')?body.landedAction:body.confirmed?'open':'close';
+        if(landedAction==='leave'&&!this.characterSession(token,code,unit.characterId))throw Error('Only the character at this hatch can leave.');
+        const text=require('./planet-boarding').landedAirlock(campaign,ship,unit,{...body,landedAction});
+        await this.save(campaign);sendJson(res,200,{result:{text},campaign:this.state(campaign,token)});return true;
+      }
       const validation=clone(room);require('./ship-breaches').operate(validation,validation.units.find(u=>u.id===unit?.id),body);
       if(room.outsideCombat&&validation.starships.find(s=>s.id===body.starshipId)?.ship.airlockStates?.[body.airlockId]?.open&&this.ensureRescueEncounter){room=await this.ensureRescueEncounter(campaign,body.starshipId);unit=room.units.find(u=>characterId?u.characterId===characterId:u.id===body.id);}
       const text=require('./ship-breaches').operate(room,unit,body);if(!room.outsideCombat){campaign.encounter=this.environmentChanged(room,[]);require('./ship-state').persist(campaign.starships.find(s=>s.id===body.starshipId),room.starships.find(s=>s.id===body.starshipId));}await this.save(campaign);sendJson(res,200,{result:{text},campaign:this.state(campaign,token)});

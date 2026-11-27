@@ -11,6 +11,8 @@ test('oxygen uses private manual checks, survives combat transitions, and releas
   const post=async(route,body,status=200)=>{const r=await fetch(base+'/api/'+route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),d=await r.json();assert.equal(r.status,status,JSON.stringify(d));return d;};
   const start=await post('campaign/showcase/start',{});
   const template=await fetch(`${base}/api/campaign/backup?code=${start.code}&token=${start.gmToken}`).then(r=>r.json());
+  // This shipboard oxygen fixture uses a single shared party for its GM boarding step.
+  delete template.campaign.starmaps.characterWorldLocations;
   const created=await post('campaign/create',{name:'Oxygen Persistence',gmCode:'oxygen-test'},201),code=created.campaign.code,token=created.token;
   const hostile=template.campaign.encounter.units.find(u=>u.team==='npc'&&!u.allyNpc);
   template.campaign.characters=template.campaign.characters.filter(c=>c.id===start.players[0].id);template.campaign.encounter.units=template.campaign.encounter.units.filter(u=>u.characterId===start.players[0].id||u.id===hostile.id);

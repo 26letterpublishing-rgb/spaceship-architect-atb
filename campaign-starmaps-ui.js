@@ -8,11 +8,119 @@
   let state, token, host, selectedMap='', selectedStar='', selectedShip='', signature='';
   let packetAt=performance.now(), animation=0,lastViewEvent='';
   let expanded=false, mode='', message='', errorMessage=false, resizeObserver, interacting=false, pendingDraw=false, focusMap=null, placementShip='';
+  let surfacePicker=null;
 
+  function openSurfaceMove(shipId,characterId,consoleDialog){
+    const data=state?.starmaps,p=data?.localPositions?.[shipId];
+    if(surfacePicker||!consoleDialog?.open||!characterId||state?.ownCharacterId!==characterId||state.combatActive||
+      !data?.hoverPilotShipIds?.includes(shipId)||data.surfaceHovers?.[shipId]||p?.phase!=='surface')return;
+    const dialog=document.createElement('dialog'),chart=document.createElement('section');
+    dialog.className='galaxy-dialog bridge-surface-picker';dialog.setAttribute('aria-label','Move ship on the surface');
+    chart.className='campaign-galaxy';dialog.append(chart,button('Cancel',()=>dialog.close()));
+    const picker={dialog,chart,shipId,characterId,code:state.code,mapId:p.mapId,starId:p.starId,planetId:p.planetId,regionId:'',consoleDialog};
+    surfacePicker=picker;
+    const close=()=>{if(picker.confirm?.open)picker.confirm.close();if(dialog.open)dialog.close();};
+    consoleDialog.addEventListener('close',close,{once:true});
+    dialog.addEventListener('close',()=>{
+      close();consoleDialog.removeEventListener('close',close);dialog.remove();
+      if(surfacePicker===picker){surfacePicker=null;draw();}
+    },{once:true});
+    // The surface renderer has one active chart. Release the covered copy's
+    // SVG paint definitions before mounting it here. Closing redraws Campaign.
+    host.querySelector('.planet-chart-canvas > svg')?.remove();
+    document.body.append(dialog);dialog.showModal();draw();
+  }
+
+  function drawSurfacePicker(c){
+    const picker=surfacePicker,{shipId,characterId,dialog}=picker,data=c.data,p=data.localPositions?.[shipId];
+    const map=data.maps.find(m=>m.id===picker.mapId),star=map?.stars.find(s=>s.id===picker.starId);
+    const planet=star?.system?.find(o=>o.id===picker.planetId),ship=c.ships.find(s=>s.id===shipId);
+    const valid=()=>state?.code===picker.code&&state.ownCharacterId===characterId&&!state.combatActive&&
+      picker.consoleDialog.open&&state.starmaps.hoverPilotShipIds?.includes(shipId)&&
+      !state.starmaps.surfaceHovers?.[shipId]&&['mapId','starId','planetId'].every(k=>state.starmaps.localPositions?.[shipId]?.[k]===picker[k])&&
+      state.starmaps.localPositions[shipId].phase==='surface';
+    if(!valid()||!planet||!ship){dialog.close();return;}
+    const view={regionId:picker.regionId},context={...c,expanded:false,host:picker.chart,pickerShipId:shipId,
+      confirmation:(...args)=>picker.confirm=confirmation(...args),
+      send:async(kind,body)=>{
+        if(surfacePicker!==picker||!dialog.open||!valid()||kind!=='hoverSurface'||body.shipId!==shipId)throw Error('This surface move is no longer available.');
+        const result=await send(kind,body);if(dialog.open)dialog.close();return result;
+      }};
+    if(picker.regionId!==p.regionId)picker.regionId=view.regionId='';
+    window.SAPlanetSurfaces.render(context,{map,star,planet,ship,view,set:next=>{picker.regionId=next.regionId||'';draw();}});
+    if(picker.framedRegion!==view.regionId){
+      picker.framedRegion=view.regionId;
+      window.SAPlanetSurfaces.focusLocation({hex:p.surfaceHex,regionHex:p.regionHex});
+    }
+  }
+
+  const boardingText='Switch to Starship Tab to continue movement';
+  let hintOwner='',lastReceipt='',latchedReceipt='',wasAboard=false,suppressFoot=false;
+  let statusArea=null,hintSpan=null,watchedPanel=null,tabWatcher=null;
+  function releaseBoardingStatus(preserveFeedback=true){
+    if(!statusArea)return;
+    hintSpan.remove();
+    const current=host?.querySelector('[data-galaxy-status]');
+    if(preserveFeedback && current && current!==statusArea && statusArea.textContent && !current.textContent){
+      current.textContent=statusArea.textContent;
+      current.classList.toggle('is-error',statusArea.classList.contains('is-error'));
+    }else if(preserveFeedback && !current && host?.isConnected){host.append(statusArea);}
+    if(!host?.contains(statusArea))statusArea.remove();
+    statusArea=null;hintSpan=null;
+  }
+  function readBoardingState(){
+    const owner=state?.role==='character'?[state.code,state.ownCharacterId].join('/'):'';
+    const panel=host?.closest('[data-character-panel="roster"]');
+    if(panel!==watchedPanel){
+      tabWatcher?.disconnect();watchedPanel=panel;
+      if(panel){tabWatcher=new MutationObserver(()=>{
+        if(panel.hidden){latchedReceipt='';suppressFoot=true;releaseBoardingStatus();}
+        else paintBoardingHint();
+      });tabWatcher.observe(panel,{attributes:true,attributeFilter:['hidden']});}
+    }
+    const receipt=state?.starmaps?.ownBoardingArrival;
+    if(owner!==hintOwner){
+      releaseBoardingStatus(false);hintOwner=owner;lastReceipt=receipt?.id||'';latchedReceipt='';wasAboard=false;suppressFoot=false;
+    }
+    if(!owner)return;
+    const foot=state.starmaps.walkers?.find(w=>w.id===state.ownCharacterId);
+    const aboard=Boolean(receipt?.planetId&&!foot);
+    if(!foot?.canBoard)suppressFoot=false;
+    if(wasAboard&&!aboard&&foot?.canBoard)suppressFoot=true;
+    if(!aboard)latchedReceipt='';
+    if(receipt?.id && receipt.id!==lastReceipt){
+      lastReceipt=receipt.id;
+      if(aboard&&panel&&!panel.hidden)latchedReceipt=receipt.id;
+    }
+    wasAboard=aboard;
+  }
+  function paintBoardingHint(){
+    const site=window.SAPlanetSurfaces?.displayedSite(host);
+    const matching=p=>site&&p&&site.mapId===p.mapId&&site.starId===p.starId&&site.planetId===p.planetId&&(!site.regionId||site.regionId===p.regionId);
+    const foot=state?.starmaps?.walkers?.find(w=>w.id===state.ownCharacterId);
+    const receipt=state?.starmaps?.ownBoardingArrival;
+    const show=hintOwner&&watchedPanel&&!watchedPanel.hidden&&!surfacePicker&&
+      ((foot?.canBoard&&!suppressFoot&&matching(foot)) || (latchedReceipt&&receipt?.id===latchedReceipt&&matching(receipt)));
+    if(!show){releaseBoardingStatus();return;}
+    const fresh=host.querySelector('[data-galaxy-status]');
+    if(statusArea){if(fresh&&fresh!==statusArea)fresh.remove();return;}
+    if(!fresh)return;
+    // Keep the existing status live region connected through chart redraws. Its normal
+    // text (including errors) and the hint have separate text nodes.
+    statusArea=fresh;host.before(statusArea);hintSpan=document.createElement('span');
+    hintSpan.dataset.boardingHint='';hintSpan.style.display='block';hintSpan.textContent=boardingText;
+    statusArea.append(hintSpan);
+  }
   function status(text,error=false) {
     message=text; errorMessage=error;
-    const out=host?.querySelector('[data-galaxy-status]');
-    if(out){out.textContent=text;out.classList.toggle('is-error',error);}
+    const out=statusArea||host?.querySelector('[data-galaxy-status]');
+    if(out){
+      if(out===statusArea && hintSpan){
+        const line=hintSpan.previousSibling;
+        if(line?.nodeType===Node.TEXT_NODE)line.textContent=text;else hintSpan.before(document.createTextNode(text));
+      }else out.textContent=text;
+      out.classList.toggle('is-error',error);
+    }
   }
   async function send(kind,body={}) {
     if(kind==='position'&&body.shipId===placementShip){kind='systemPosition';body={...body,phase:'galaxy',placementOnly:true};}
@@ -260,8 +368,10 @@
     const gm=state.role==='gm',data={maps:[],positions:{},journeys:{},...state.starmaps},map=data.maps.find(m=>m.id===selectedMap)||data.maps[0];selectedMap=map?.id||'';
     const ships=(state.starships||[]).filter(ship=>gm||ship.controlType==='pc');if(!selectedShip||!ships.some(s=>s.id===selectedShip))selectedShip=ships.find(s=>s.crewCharacterIds?.includes(state.ownCharacterId))?.id||ships.find(s=>s.controlType==='pc')?.id||ships[0]?.id||'';
     const navigationContext={state,data,map,ships,host,esc,button,modal,send,status,draw,systemEditor,confirmation,expanded,focusGalaxy:location=>{selectedMap=location.mapId;selectedShip=location.shipId;selectedStar='';draw();focusMap?.(data.positions[location.shipId]||location);},toggleExpanded:()=>{expanded=!expanded;host.classList.remove('planet-enlarged');draw();}};
-    if(window.SACampaignNavigationUI?.render(navigationContext)){for(const item of host.parentElement.querySelectorAll(':scope > .session-control,:scope > [data-group-credits]'))host.querySelector('.galaxy-heading')?.append(item);requestAnimationFrame(sizeOverview);return;}
+    if(surfacePicker){releaseBoardingStatus();drawSurfacePicker(navigationContext);return;}
+    if(window.SACampaignNavigationUI?.render(navigationContext)){paintBoardingHint();for(const item of host.parentElement.querySelectorAll(':scope > .session-control,:scope > [data-group-credits]'))host.querySelector('.galaxy-heading')?.append(item);requestAnimationFrame(sizeOverview);return;}
     host.classList.toggle('galaxy-is-expanded',expanded);host.classList.add('galaxy-overview');
+    releaseBoardingStatus();
     host.innerHTML=`<header class="galaxy-heading"><div><span>CAMPAIGN NAVIGATION</span><h2>Galaxy Map</h2><p>${gm?'Build your sector, place ships and plan travel between stars.':'Explore known stars and plan your next journey.'}</p></div><div data-map-management></div></header><div class="galaxy-tools"></div><div class="galaxy-workspace"><div class="galaxy-chart"><div class="galaxy-camera-tools"></div><div class="galaxy-mode-help"></div><div class="galaxy-map-surface"></div><div class="galaxy-countdown" data-travel-countdown hidden></div><div class="galaxy-map-legend"><span><i class="galaxy-legend-star"></i> Star</span><span><i class="galaxy-legend-ship"></i> Ship</span><span><i class="galaxy-legend-route"></i> Planned route</span><span>Drag empty space to pan · Scroll to zoom</span></div></div><aside class="galaxy-details" aria-label="Star details and travel"></aside></div><p data-galaxy-status role="status" aria-live="polite" class="${errorMessage?'is-error':''}">${esc(message)}</p>`;
     const management=host.querySelector('[data-map-management]');
     const clockControl=host.parentElement.querySelector(':scope > .session-control');if(clockControl)host.querySelector('.galaxy-heading').append(clockControl);
@@ -317,11 +427,11 @@
   function update(next,key){
     if(state?.code&&state.code!==next?.code){selectedMap='';selectedStar='';selectedShip='';placementShip='';mode='';signature='';cameras.clear();}state=next;token=key;packetAt=performance.now();if(!state?.code)return;
     host=document.querySelector('[data-galaxy-host]');if(!host){const parent=state.role==='gm'?document.querySelector('[data-tab-panel="campaign"]'):document.querySelector('#campaignRosterLobby');if(!parent)return;host=document.createElement('section');host.dataset.galaxyHost='';host.className='campaign-galaxy';parent.append(host);}
-    arrangeCampaign();updateOverview();unplacedShips();
+    readBoardingState();arrangeCampaign();updateOverview();unplacedShips();
     const event=state.starmaps?.viewEvent;if(event?.id&&event.id!==lastViewEvent){lastViewEvent=event.id;window.dispatchEvent(new CustomEvent('sa-campaign-travel-focus',{detail:event}));}
     const nextSignature=JSON.stringify([state.starmaps?.partyJourney?.id,state.starmaps?.travelRequests,state.code,state.role,state.ownCharacterId,[state.starmaps?.maps,state.starmaps?.navigation,state.starmaps?.party,state.starmaps?.shopArrival,state.starmaps?.launchableShipIds,state.starmaps?.recallShipIds,Object.entries(state.starmaps?.localPositions||{}).map(([id,p])=>[id,p.mapId,p.starId,p.phase,p.planetId,!state.starmaps?.localJourneys?.[id]?p:null]),Object.entries(state.starmaps?.localJourneys||{}).map(([id,j])=>[id,j.kind,j.from,j.to]),Object.entries(state.starmaps?.positions||{}).filter(([id])=>!state.starmaps?.journeys?.[id]),Object.entries(state.starmaps?.journeys||{}).map(([id,j])=>[id,j.mapId,j.starId,j.from,j.to])],state.starships?.map(s=>[s.id,s.title,s.controlType,s.crewCharacterIds,s.characterLocations,s.ship?.mapIcon,s.ship?.mapColor,window.SAShipMap.scaleRank(s),s.ship?.warpState?.phase]),state.combatActive]);
-    const retained=!interacting?window.SAPlanetSurfaces?.retainPacket(state,host):null;
-    if(retained===true){signature=nextSignature;refreshTravel();window.SACampaignNavigationUI?.refresh(true,state);}
+    const retained=!interacting?window.SAPlanetSurfaces?.retainPacket(state,surfacePicker?.chart||host):null;
+    if(retained===true){paintBoardingHint();signature=nextSignature;refreshTravel();window.SACampaignNavigationUI?.refresh(true,state);}
     else if(retained===false||nextSignature!==signature){signature=nextSignature;if(interacting)pendingDraw=true;else draw();}else{refreshTravel();window.SACampaignNavigationUI?.refresh(true,state);}
   }
   document.addEventListener('keydown',event=>{if(event.key!=='Escape'||event.defaultPrevented||!host||host.getClientRects().length===0||document.querySelector('dialog[open]'))return;if(host.classList.contains('planet-enlarged')){host.classList.remove('planet-enlarged');draw();event.preventDefault();}else if(mode){mode='';draw();event.preventDefault();}else if(expanded){expanded=false;draw();event.preventDefault();}});
@@ -346,6 +456,29 @@
     if(countdown){countdown.hidden=!lines.length;countdown.textContent=lines.join(' / ');}
     if(Object.keys(data.journeys||{}).length&&!document.hidden&&window.SAExploreSession?.active?.()!==false&&host.getClientRects().length)animation=requestAnimationFrame(refreshTravel);
   }
+  function walks(packet){
+    if(!state?.starmaps)return;
+    state.starmaps.walkers=packet.walkers;
+    state.starmaps.surfaceHovers=packet.surfaceHovers||{};
+    for(const [id,row] of Object.entries(state.starmaps.surfaceHovers)){
+      const p=state.starmaps.localPositions?.[id];if(!p)continue;
+      p.surfaceHex=row.surfaceHex;
+      if(row.regionId!==undefined)Object.assign(p,{regionId:row.regionId,regionHex:row.regionHex});
+      const aboard=state.starmaps.aboardSurface;
+      if(aboard?.shipId===id)Object.assign(aboard,{hex:p.surfaceHex,regionId:p.regionId,regionHex:p.regionHex});
+      const party=state.starmaps.party;
+      if(row.partyAboard&&party?.shipId===id&&!party.transport)Object.assign(party,{hex:p.surfaceHex,regionId:p.regionId,regionHex:p.regionHex});
+    }
+    for(const w of packet.walkers){
+      const locations=state.role==='gm'?[state.starmaps.characterWorldLocations?.[w.id]]:
+        w.id===state.ownCharacterId?[state.starmaps.ownLocation,state.starmaps.party]:[];
+      for(const loc of locations)if(loc?.environment==='surface'&&loc.planetId===w.planetId){
+        loc.hex=w.hex;loc.regionHex=w.regionHex;
+      }
+    }
+    window.SAPlanetSurfaces?.walkUpdate(packet.walkers,packet.rate,packet.skipRemaining,state.starmaps.surfaceHovers);
+    readBoardingState();paintBoardingHint();
+  }
   function travel(packet){
     if(!state?.starmaps)return;
     state.starmaps.partyJourney=packet.partyJourney||null;state.starmaps.positions=packet.positions;state.starmaps.journeys=packet.journeys;state.starmaps.localPositions=packet.localPositions||{};state.starmaps.localJourneys=packet.localJourneys||{};
@@ -354,7 +487,7 @@
   }
   document.addEventListener('visibilitychange',refreshTravel);
   window.addEventListener('sa-perspective-visibility',refreshTravel);
-  window.SACampaignMapUI={update,travel,showPlayerView(){
+  window.SACampaignMapUI={update,travel,walks,openSurfaceMove,showPlayerView(){
     if(state?.role!=='gm')return;
     const location=state.starmaps?.party||state.starmaps?.navigation;
     selectedMap=location?.mapId||state.starmaps?.maps?.[0]?.id||'';selectedStar='';

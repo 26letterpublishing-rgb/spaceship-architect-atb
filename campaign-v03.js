@@ -117,6 +117,10 @@ async function handle(api, context) {
     }
     const player=campaign.players.find(p=>p.id===session.playerId);
     if(action==='starmap'){
+      if(body.kind==='planetTravelRequest'&&!gm&&campaign.starmaps?.characterJourneys?.[session.characterId]&&!campaign.starmaps.receipts?.includes(body.receipt)){
+        // Settle the authoritative position before replacing this walk, including during acceleration.
+        await api.tickUniverse(campaign);
+      }
       const result=require('./campaign-starmaps').command(campaign,body,{gm,characterId:session.characterId,combatActive:!api.canPassTime(code)});
       if(result.quote)return reply(200,result);
     } else if(action==='claim' || action==='assign') {

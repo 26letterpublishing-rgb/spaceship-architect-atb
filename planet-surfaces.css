@@ -121,3 +121,12 @@ body:has(.campaign-galaxy){display:flow-root}
 .galaxy-is-expanded .galaxy-tools button:not([data-nav-level]),.galaxy-is-expanded .galaxy-travel-bar button{min-height:30px;padding:4px 8px}
 
 .planet-marker-list article{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #355265;flex-wrap:wrap}.planet-marker-list svg{width:42px;height:42px;flex:none}.planet-marker-list strong{flex:1;min-width:100px}
+.session-control #skipTravelTime:not([hidden]){background:#6c368d;color:#fff;border:2px solid #e3b1ff}
+.session-control #skipTravelTime[hidden],#nextArrivalMessage:empty{display:none}
+.planet-chart-canvas [data-walk-facing] .crew-sprite{filter:none!important}
+.planet-chart-canvas [data-stride="1"] .crew-sprite-standing,.planet-chart-canvas [data-stride="3"] .crew-sprite-standing{opacity:0}
+.planet-chart-canvas [data-stride="1"] .crew-sprite-step:not(.crew-sprite-mirror),.planet-chart-canvas [data-stride="3"] .crew-sprite-mirror{opacity:1}
+.planet-surface-host .galaxy-heading [data-surface-arrival]{font-size:1rem;line-height:1.25;color:#d0f4ff;font-variant-numeric:tabular-nums}
+.planet-chart-canvas [data-walk-route]{fill:none;stroke:#ffda78;stroke-width:2.5;stroke-dasharray:6 4;stroke-linecap:round;vector-effect:non-scaling-stroke;filter:drop-shadow(0 1px 1px #172534);pointer-events:none}
+.bridge-surface-picker{width:min(92vw,1100px);max-height:90vh;overflow:auto}
+.bridge-surface-picker .campaign-galaxy{display:flex;flex-direction:column;height:min(68vh,660px);margin:0}

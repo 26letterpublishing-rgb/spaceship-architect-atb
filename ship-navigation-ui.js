@@ -132,7 +132,16 @@
       const emphasis={boxShadow:'inset 0 0 0 3px #6affab',backgroundColor:'#236341'};
       moveHint=begin.animate(reduced?[emphasis,emphasis]:[{},emphasis,{}],{duration:reduced?700:400,iterations:reduced?1:2});
     }
-    begin.onclick=()=>{clearMoveHint();if(form.querySelector('.pilot-chart').classList.contains('command-page'))form.querySelector('[data-command-page]')?.click();planning=true;redraw();if(!host.defaultView.matchMedia('(prefers-reduced-motion: reduce)').matches)form.querySelector('.pilot-chart').animate([{boxShadow:'inset 0 0 0 3px #6affab',backgroundColor:'#236341'},{boxShadow:'inset 0 0 0 0 transparent',backgroundColor:'transparent'}],{duration:700});};cancel.onclick=()=>{if(compact){rememberDismissal();dialog.close();return;}planning=false;locked=false;destination=null;q.value=r.value='';redraw();};
+    function landedMove(){
+      const campaign=bridge.campaignMapContext?.(),map=campaign?.starmaps;
+      return !compact&&/^bridge-\d+$/.test(selected.item.type)&&bridge.state()?.practice&&!campaign?.combatActive&&campaign?.ownCharacterId===unit.characterId&&
+        map?.localPositions?.[shipId]?.phase==='surface'&&map.hoverPilotShipIds?.includes(shipId)&&
+        !map.surfaceHovers?.[shipId]&&Boolean(host.defaultView.SACampaignMapUI?.openSurfaceMove);
+    }
+    begin.onclick=()=>{clearMoveHint();if(bridge.state()?.practice){
+      if(landedMove())host.defaultView.SACampaignMapUI.openSurfaceMove(shipId,unit.characterId,dialog);
+      return;
+    }if(form.querySelector('.pilot-chart').classList.contains('command-page'))form.querySelector('[data-command-page]')?.click();planning=true;redraw();if(!host.defaultView.matchMedia('(prefers-reduced-motion: reduce)').matches)form.querySelector('.pilot-chart').animate([{boxShadow:'inset 0 0 0 3px #6affab',backgroundColor:'#236341'},{boxShadow:'inset 0 0 0 0 transparent',backgroundColor:'transparent'}],{duration:700});};cancel.onclick=()=>{if(compact){rememberDismissal();dialog.close();return;}planning=false;locked=false;destination=null;q.value=r.value='';redraw();};
     let alertStart=null,lastTick=-1,auWarningUntil=0,chargeSound=null,lastContacts='';
     const hold=host.createElement('button');hold.type='button';hold.dataset.hold='';leave.after(hold);if(!compact)leave.remove();
     const auWarning=host.createElement('small');auWarning.dataset.auWarning='';auWarning.setAttribute('role','status');form.querySelector('[data-recharge]').parentElement.after(auWarning);
@@ -225,7 +234,7 @@
       dialog.dataset.auWarning=performance.now()<auWarningUntil?'true':'false';
       auWarning.textContent=performance.now()<auWarningUntil?'not enough Auxiliary power':'';
       q.disabled=r.disabled=!available||!planning;
-      begin.hidden=planning;begin.disabled=!available||!access;cancel.hidden=!planning;
+      begin.hidden=planning;begin.toggleAttribute('data-landed-bridge-move',Boolean(landedMove()));begin.disabled=state.practice?!landedMove():!available||!access;cancel.hidden=!planning;
       submit.disabled=!available||!access||!locked||!destination||speed<=0||length<1e-6||cost>(au.available??au.current);
       submit.hidden=!planning||!locked||!destination||(!submitting&&submit.disabled)||form.querySelector('.pilot-chart').classList.contains('command-page');
       if(submit.hidden)submit.disabled=true;
@@ -238,7 +247,7 @@
       if(factors!==lastFactors){form.querySelector('[data-factors]').innerHTML=factors;lastFactors=factors;}
       form.querySelector('[data-input-progress]').style.width=`${delay?100-delay.remaining:0}%`;
       form.querySelector('[data-input-status]').textContent=state.practice?'Navigation standby':delay?`${delay.label||'Console input'} / ${(delay.remaining/delay.rate).toFixed(1)} sec`:available?`Input delay ${(100/settings.rate).toFixed(1)} sec`:'Awaiting pilot turn';
-      if(state.practice){form.querySelector('[data-availability]').textContent='Combat navigation unavailable outside combat.';form.querySelector('[data-command-status]').textContent='OUT OF COMBAT';}
+      if(state.practice){form.querySelector('[data-availability]').textContent=landedMove()?'Select a destination on the surface.':'Combat navigation unavailable outside combat.';form.querySelector('[data-command-status]').textContent='OUT OF COMBAT';}
       form.querySelector('[data-estimate]').textContent=`${speed} Units / 10 sec${destination?` | ${length.toFixed(1)} Units | Arrival ${speed?(100/settings.rate+length*10/speed).toFixed(1):'--'} sec | Drift ${window.SAShipNavigation.driftDistance(length)} Units / ${window.SAShipNavigation.driftSeconds(length)} sec`:''} | Boost ${cost} AU`;
       form.querySelector('[data-navigation-summary]').textContent=form.querySelector('[data-input-status]').textContent+' · '+form.querySelector('[data-estimate]').textContent;
       const auMarkup=`<strong>${au.current}<small> / ${au.maximum}</small></strong>${dialog.classList.contains('cockpit-layout')?'':`<div class="shared-au-cells" aria-hidden="true" style="--charge:${au.maximum>0?Math.max(0,Math.min(100,au.current/au.maximum*100)):0}%"></div>`}`;

@@ -3,7 +3,16 @@ async function handle(api,{path,req,res,body,campaign,token,sendJson}){
  if(path!=='/api/campaign/universe')return false;
  const reply=(status,data)=>{sendJson(res,status,data);return true;};
  if(req.method!=='POST'||!api.gmSession(token,campaign.code))return reply(403,{error:'GM authorization required.'});
- try{await api.updateCampaignAtomically(campaign,next=>{
+ try{if(body.action==='skipTravel'){
+  await api.startTravelSkip(campaign,body.arrivalId);
+  return reply(200,{campaign:api.state(campaign,token)});
+ }
+ const travelClockChange=body.action==='session'&&body.expectedSession===campaign.sessionNumber&&
+  ['pause','resume'].includes(body.operation)&&
+  (api.travelSkips?.has(campaign.code)||require('./planet-travel').nextArrival(campaign));
+ // Preserve sub-tick progress on an ordinary walk as well as during Next Arrival.
+ if(travelClockChange&&body.operation==='pause')await api.tickUniverse(campaign);
+ await api.updateCampaignAtomically(campaign,next=>{
   next.universeClock||={};next.settings||={};
   if(body.action==='settings'){
    next.universeClock.offsetSeconds=clock.dateSeconds({...body,second:0})-clock.seconds(next);
@@ -29,6 +38,11 @@ async function handle(api,{path,req,res,body,campaign,token,sendJson}){
    next.switchReceipts.push(body.requestId);next.switchReceipts=next.switchReceipts.slice(-200);
    (next.privateNotes||=[]).push({id:body.requestId,kind:'system',direction:'to-gm',message:'Module switch '+keyword+' turned '+(!previous?.active?'on':'off')+'.',createdAt:new Date().toISOString(),universeTime:clock.stamp(next),readAt:null});
   }else throw Error('Unknown clock or switch action.');
- });return reply(200,{campaign:api.state(campaign,token)});}catch(e){return reply(400,{error:e.message});}
+ });if(body.action==='session'&&body.operation==='pause')api.stopTravelSkip(campaign);
+ if(travelClockChange){
+  const tick=api.universeTicks?.get(campaign.code);
+  if(tick){tick.at=Date.now();tick.rate=api.clockPacket(campaign,tick.at).rate;}
+ }
+ return reply(200,{campaign:api.state(campaign,token)});}catch(e){return reply(400,{error:e.message});}
 }
 module.exports={handle};

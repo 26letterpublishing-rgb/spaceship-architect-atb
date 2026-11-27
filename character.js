@@ -2532,6 +2532,7 @@ function connectCampaignState() {
   campaignEvents?.close();
   if (!campaignCode) return;
   campaignEvents = new EventSource(`/campaign-events?code=${encodeURIComponent(campaignCode)}&token=${encodeURIComponent(campaignToken || "")}`);
+  campaignEvents.addEventListener('surface-walks',event=>window.SACampaignMapUI?.walks(JSON.parse(event.data)));
   campaignEvents.addEventListener('galaxy-travel',event=>window.SACampaignMapUI?.travel(JSON.parse(event.data)));
   campaignEvents.addEventListener("universe-clock",event=>{const v=JSON.parse(event.data);if(campaignState)Object.assign(campaignState,v);window.SAUniverseUI?.packet(v);});
   campaignEvents.addEventListener("campaign", (event) => receiveCampaignState(JSON.parse(event.data)));
@@ -9033,7 +9034,15 @@ async function animatePlayerShipMove(card, record, startSquare, startMesh, route
 
 function syncEmbeddedShipMove(frame){
   const move=starshipMoveDraft?.starshipId===frame.dataset.playerShipDetails?starshipMoveDraft:null;
-  frame.contentWindow?.postMessage({type:'sa-ship-move-preview',move,view:move?{...playerShipMapView,hull:false}:playerShipMapView},location.origin);
+  const ship=campaignState?.starships.find(s=>s.id===frame.dataset.playerShipDetails),id=campaignState?.ownCharacterId,map=campaignState?.starmaps;
+  const loc=ship?.characterLocations?.[id],p=map?.localPositions?.[ship?.id];
+  const hatch=loc?.square!=null&&loc.environment!=='surface'&&ship.ship.airlocks?.find(a=>a.square===loc.square);
+  let landedHatch=null;
+  if(hatch&&campaignState.role==='character'&&!campaignState.combatActive&&!ship.characterWalks?.[id]&&p?.phase==='surface'&&p.surfaceHex!=null&&!map.partyJourney&&!map.localJourneys?.[ship.id]&&!map.surfaceHovers?.[ship.id]){
+    const {mapId,starId,planetId,surfaceHex,regionId,regionHex}=p;
+    landedHatch={airlockId:hatch.id,open:!!p.openGroundAirlocks?.includes(hatch.id),site:{mapId,starId,planetId,surfaceHex,regionId,regionHex}};
+  }
+  frame.contentWindow?.postMessage({type:'sa-ship-move-preview',move,landedHatch,view:move?{...playerShipMapView,hull:false}:playerShipMapView},location.origin);
 }
 function refreshPlayerShipPreview() {
   for(const frame of dom.playerStarshipList?.querySelectorAll('[data-player-ship-details]')||[])syncEmbeddedShipMove(frame);
@@ -9895,6 +9904,12 @@ window.addEventListener('message',event=>{
   if(frame){
     const card=frame.closest('[data-player-starship]'),record=campaignState?.starships.find(s=>s.id===frame.dataset.playerShipDetails);
     if(event.data?.type==='sa-ship-map-ready')syncEmbeddedShipMove(frame);
+    if(event.data?.type==='sa-landed-hatch'&&record&&campaignState?.role==='character'&&['open','close','leave'].includes(event.data.operation)){
+      const {airlockId,operation,site}=event.data;
+      campaignRequest('/api/campaign/starship/landed-airlock',{method:'POST',body:JSON.stringify({code:campaignCode,token:campaignToken,starshipId:record.id,characterId:campaignState.ownCharacterId,airlockId,landedAction:operation,site})})
+        .then(({campaign})=>{receiveCampaignState(campaign);if(operation==='leave'){showCharacterPanel('roster');document.querySelector('[data-my-location]')?.click();}})
+        .catch(error=>notice(error.message,'error'));
+    }
     if(event.data?.type==='sa-ship-map-view'&&['labels','walls','stations','highResolution','combatMesh','hull'].includes(event.data.key)&&typeof event.data.value==='boolean'){playerShipMapView[event.data.key]=event.data.value;renderPlayerStarships(true);}
     if(event.data?.type==='sa-ship-map-destination'&&record&&!(event.data.preview&&starshipMoveDraft?.locked))previewPlayerShipDestination(record,campaignState?.ownCharacterId||campaignCharacterId,Number(event.data.square),Number(event.data.mesh),!event.data.preview);
     if(event.data?.type==='sa-ship-map-action'&&['begin','confirm','cancel'].includes(event.data.action))card.querySelector(`[data-player-ship-${event.data.action}]`)?.click();

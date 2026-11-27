@@ -11,7 +11,16 @@ for(const side of ['pc','gm'])test(`fresh ${side} ship has approved systems, saf
  const layout=maps.buildLayout(ship),hatch=ship.airlocks[0];assert.equal(ship.airlocks.length,1);assert.ok(maps.airlockCandidates(ship).some(a=>a.square===hatch.square&&a.side===hatch.side));
  assert.ok(!layout.footprint.has(hatch.square),'Hatch opens into corridor, not an SIC');
  for(let n=hatch.square-11;n<=hatch.square;n++){assert.ok(layout.hull.has(n));assert.ok(!layout.footprint.has(n),'Continuous clear corridor');}
- assert.ok(maps.propulsion(s).moveSpeed>0);assert.deepEqual(s.crewCharacterIds,['pc-a','pc-b']);assert.deepEqual(s.crewNpcUnitIds,['npc-a']);
+ const expectedHull = side === 'pc' ? 74 : 76;
+ assert.equal(ship.gridCells.length, expectedHull);
+ assert.equal(ship.gridCells.filter(cell => layout.footprint.has(cell)).length, 36);
+ assert.equal(s.currentHullHp, expectedHull);
+ assert.equal(s.maximumHullHp, maps.hullHp(ship));
+ assert.equal(maps.propulsion(s).moveSpeed, 6);
+ const thrusterIds = ship.sicInventory.filter(item => item.type === 'exhaust-thruster-3').map(item => item.id);
+ const thrusters = ship.placements.filter(p => thrusterIds.includes(p.sicId)).map(p => p.cell);
+ assert.equal(thrusters[1] - thrusters[0], 5 * ship.zoneColumns);
+ assert.deepEqual(s.crewCharacterIds,['pc-a','pc-b']);assert.deepEqual(s.crewNpcUnitIds,['npc-a']);
  const roundtrip=JSON.parse(JSON.stringify(s));maps.ensureAirlocks(roundtrip);assert.deepEqual(roundtrip,s);
  const untouched=JSON.parse(JSON.stringify(s));make('another',side);assert.deepEqual(s,untouched,'Generating another default cannot mutate existing ships');
 });

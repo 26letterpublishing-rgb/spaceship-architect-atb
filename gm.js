@@ -1693,6 +1693,11 @@ function receiveCampaign(next) {
   dom.atbFrame.contentWindow?.postMessage({type:'sa-campaign-state',campaign:next},location.origin);
   processDramaPlayEvents(next);
   notifyPromptResults(next);
+  if(campaign?.code===next.code){
+    const previous=new Set((campaign.inbox||[]).map(note=>note.id));
+    const arrivals=(next.inbox||[]).filter(note=>note.direction==='to-gm'&&note.kind==='travel-skip-arrival'&&!previous.has(note.id));
+    if(arrivals.length)showMessage(document.getElementById('passTimeMessage'),arrivals.map(note=>note.message).join(' '),'success');
+  }
   campaign = next;
   window.SAUniverseUI?.update(next);
   if (!targetSelectionTouched && !selectedTargets.size && next.characters?.length === 1) {
@@ -1705,6 +1710,7 @@ function receiveCampaign(next) {
 function connectCampaignEvents() {
   events?.close();
   events = new EventSource(`/campaign-events?code=${encodeURIComponent(code)}&token=${encodeURIComponent(token)}`);
+  events.addEventListener('surface-walks',event=>window.SACampaignMapUI?.walks(JSON.parse(event.data)));
   events.addEventListener('galaxy-travel',event=>window.SACampaignMapUI?.travel(JSON.parse(event.data)));
   events.addEventListener("universe-clock",event=>{const v=JSON.parse(event.data);if(campaign){Object.assign(campaign,v);campaign.universe=v;renderSessionControls();}window.SAUniverseUI?.packet(v);});
   events.addEventListener("campaign", (event) => receiveCampaign(JSON.parse(event.data)));
@@ -2214,6 +2220,12 @@ function renderSessionControls() {
   pause.setAttribute('aria-label',paused?'Resume session clock':'Pause session clock');
   pause.title=paused?'Resume session clock':'Pause session clock';
   pause.querySelector('path').setAttribute('d',paused?'M4 2l10 6-10 6z':'M4 3h3v10H4zM9 3h3v10H9z');
+  const skip=document.getElementById('skipTravelTime');
+  const skipping=campaign.universe?.skipRemaining!=null;
+  skip.hidden=!campaign.nextTravelArrivalId;
+  if(skip.hidden)document.getElementById('nextArrivalMessage').textContent='';
+  skip.disabled=skipping||!active||paused||campaign.combatActive||!campaign.nextTravelArrivalId;
+  skip.title=skipping?'Advancing to the next arrival':!campaign.nextTravelArrivalId?'No active travel':paused||!active||campaign.combatActive?'Resume the campaign clock outside combat':'Advance to the next arrival';
   dom.endSession.disabled=sessionControlBusy;
 }
 async function sessionClockControl(operation,expectedSession=campaign.sessionNumber){
@@ -2627,6 +2639,17 @@ dom.rollResults.addEventListener("click", async (event) => {
   } catch (error) {
     showMessage(dom.message, error.message, "error");
   }
+});
+
+document.getElementById('skipTravelTime').addEventListener('click',async event=>{
+  event.currentTarget.disabled=true;
+  const message=document.getElementById('nextArrivalMessage');
+  message.textContent='';
+  try{
+    const result=await api('/api/campaign/universe',{code,token,action:'skipTravel',arrivalId:campaign.nextTravelArrivalId});
+    receiveCampaign(result.campaign);
+  }catch(error){showMessage(message,error.message,'error');}
+  finally{renderSessionControls();}
 });
 
 document.querySelector("#passTime")?.addEventListener("click", async (event) => {

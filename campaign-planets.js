@@ -2,14 +2,24 @@
 const terrain=require('./planet-terrain'),maps=require('./ship-map-core'),{randomUUID}=require('node:crypto');
 const commands=new Set(['planetNpcMarker','planetType','planetPosition','planetPaint','planetHex','planetRegion','planetStart','planetMoveParty','planetLand','planetShop','planetRegenerate']);
 const text=(v,max=5000)=>String(v||'').trim().slice(0,max);
+function positiveDistance(metres){
+ if(!Number.isFinite(metres)||metres<=0)throw Error('Hex distance must be a positive number of metres.');
+ return metres;
+}
+function checkRegionDistance(metres,parentMetres){
+ if(metres==null)return;
+ positiveDistance(metres);
+ if(metres>positiveDistance(parentMetres??terrain.defaultSurfaceMetres)/2)throw Error('Region hex distance cannot exceed half its parent surface hex distance.');
+}
 const state=c=>require('./campaign-navigation').state(c);
 function context(c,b){const s=state(c),map=s.maps.find(m=>m.id===b.mapId),star=map?.stars.find(x=>x.id===b.starId),planet=star?.system?.find(p=>p.id===b.planetId&&p.kind==='planet'&&!p.destroyedAt);if(!planet)throw Error('Choose an intact planet.');return {s,map,star,planet};}
 function surface(star,planet){star.surfaces||={};return star.surfaces[planet.id]||={seed:planet.id,size:planet.size||'large',gridVersion:2,hexes:{},regions:{}};}
-function normalizeWorld(raw,seed,size='large',variant='temperate'){
+function normalizeWorld(raw,seed,size='large',variant='temperate',standaloneRegion=false){
  raw=raw?.gridVersion===2?raw:require('./planet-grid-migration').resize({...raw,seed:raw?.seed||seed},variant).world;size=raw.size||size;
- const clean=(source,region=false)=>({seed:text(source?.seed,120)||seed,...(source?.arrivalContent?{arrivalContent:require('./content-arrivals').normalize(source.arrivalContent)}:{}),hexes:Object.fromEntries(Object.entries(source?.hexes||{}).filter(([key])=>terrain.validHex(key,region,size)).slice(0,terrain.count(region,size)).map(([key,h])=>[String(Number(key)),{...(terrain.types.includes(h?.terrain)?{terrain:h.terrain}:{}),label:text(h?.label,80),description:text(h?.description),gmNotes:text(h?.gmNotes),city:!!h?.city,...(h?.landingStrip===true?{landingStrip:true}:{}),...(h?.npcMarkers?{npcMarkers:require('./planet-npc-markers').normalize(h.npcMarkers)}:{}),...(h?.arrivalContent?{arrivalContent:require('./content-arrivals').normalize(h.arrivalContent)}:{}),...(h?.attachments?{attachments:require('./planet-attachments').normalize(h.attachments)}:{}),...(h?.shop?{shop:require('./campaign-shops').normalize({...h.shop,active:false})}:{})}]))});
- const world={...clean(raw),size,gridVersion:2,...(raw.legacyGrid?{legacyGrid:structuredClone(raw.legacyGrid)}:{}),...(raw.resizeBackup?{resizeBackup:structuredClone(raw.resizeBackup)}:{})};world.description=text(raw?.description);world.regions={};
- for(const [key,r]of Object.entries(raw?.regions||{}).filter(([k])=>terrain.validHex(k,false,size)).slice(0,terrain.count(false,size)))world.regions[String(Number(key))]={...clean(r,true),name:text(r?.name,80)||'Region',uniform:r?.uniform===true,type:terrain.types.includes(r?.type)?r.type:'temperate'};
+ const clean=(source,region=false)=>({seed:text(source?.seed,120)||seed,...(source?.arrivalContent?{arrivalContent:require('./content-arrivals').normalize(source.arrivalContent)}:{}),hexes:Object.fromEntries(Object.entries(source?.hexes||{}).filter(([key])=>terrain.validHex(key,region,size)).slice(0,terrain.count(region,size)).map(([key,h])=>[String(Number(key)),{...(!region&&h?.hexDistanceMetres!=null?{hexDistanceMetres:positiveDistance(h.hexDistanceMetres)}:{}),...(terrain.types.includes(h?.terrain)?{terrain:h.terrain}:{}),label:text(h?.label,80),description:text(h?.description),gmNotes:text(h?.gmNotes),city:!!h?.city,...(h?.landingStrip===true?{landingStrip:true}:{}),...(h?.npcMarkers?{npcMarkers:require('./planet-npc-markers').normalize(h.npcMarkers)}:{}),...(h?.arrivalContent?{arrivalContent:require('./content-arrivals').normalize(h.arrivalContent)}:{}),...(h?.attachments?{attachments:require('./planet-attachments').normalize(h.attachments)}:{}),...(h?.shop?{shop:require('./campaign-shops').normalize({...h.shop,active:false})}:{})}]))});
+ const world={...clean(raw),...(raw?.hexDistanceMetres!=null?{hexDistanceMetres:positiveDistance(raw.hexDistanceMetres)}:{}),size,gridVersion:2,...(raw.legacyGrid?{legacyGrid:structuredClone(raw.legacyGrid)}:{}),...(raw.resizeBackup?{resizeBackup:structuredClone(raw.resizeBackup)}:{})};world.description=text(raw?.description);world.regions={};
+ for(const [key,r]of Object.entries(raw?.regions||{}).filter(([k])=>terrain.validHex(k,false,size)).slice(0,terrain.count(false,size)))world.regions[String(Number(key))]={...clean(r,true),...(r?.hexDistanceMetres!=null?{hexDistanceMetres:positiveDistance(r.hexDistanceMetres)}:{}),name:text(r?.name,80)||'Region',uniform:r?.uniform===true,type:terrain.types.includes(r?.type)?r.type:'temperate'};
+ if(!standaloneRegion)for(const [key,r] of Object.entries(world.regions))checkRegionDistance(r.hexDistanceMetres,terrain.surfaceMetres(world,key));
  return world;
 }
 function target(c,b){const ctx=context(c,b),world=surface(ctx.star,ctx.planet);if(b.regionId&&!terrain.validHex(b.regionId,false,ctx.planet.size))throw Error('Choose a valid region.');const region=b.regionId&&Object.hasOwn(world.regions,b.regionId)&&world.regions[b.regionId];if(b.regionId&&!region)throw Error('This region no longer exists.');return {...ctx,world,region,chart:region||world};}
@@ -31,7 +41,14 @@ function arrival(c,ship,{ownerId,transport=false,passengers=[]}={}){
  s.surfaceReturnPolicy||=structuredClone(s.navigation);
  place(c,{mapId:p.mapId,starId:p.starId,planetId:p.planetId,hex:prior?.hex||fallback,regionId:prior?.regionId||'',regionHex:prior?.regionHex||'82',shipId:ship.id,transport,passengers,landingOwnerId:ownerId||'',awaitingLanding:!transport},{prompt:transport});
 }
-function depart(c,ship){const s=state(c);delete s.party;delete s.shopArrival;s.navigation={...(s.surfaceReturnPolicy||{}),mode:'orbit',mapId:s.localPositions[ship.id].mapId,starId:s.localPositions[ship.id].starId,planetId:s.localPositions[ship.id].planetId,allowed:{surface:true,orbit:true,system:true,galaxy:true}};delete s.surfaceReturnPolicy;}
+function depart(c,ship){const s=state(c);
+ if(s.party?.transport)for(const id of s.party.passengers||[]){
+  const loc=ship.characterLocations?.[id];
+  if(s.characterWorldLocations?.[id]?.onFoot&&loc?.square!=null&&loc.environment!=='surface'){
+   delete s.characterWorldLocations[id];delete (s.characterJourneys||{})[id];
+  }
+ }
+ delete s.party;delete s.shopArrival;s.navigation={...(s.surfaceReturnPolicy||{}),mode:'orbit',mapId:s.localPositions[ship.id].mapId,starId:s.localPositions[ship.id].starId,planetId:s.localPositions[ship.id].planetId,allowed:{surface:true,orbit:true,system:true,galaxy:true}};delete s.surfaceReturnPolicy;}
 function canLaunch(c,ship){if(!ship)return false;require('./campaign-starmaps').travelRoom(c);return ship.currentHullHp>0&&!ship.destroyedAt&&maps.propulsion(ship).moveSpeed>0&&maps.capabilities(ship).some(x=>['hover','aerofoil'].includes(x.key)&&x.available)&&ship.ship.sicInventory.some(i=>maps.definition(i.type).landing&&maps.operational(i)&&(maps.definition(i.type).landing==='aerofoil'||!i.impaired)&&ship.ship.placements.some(p=>p.sicId===i.id))&&require('./ship-power').output(ship,require('./campaign-starmaps').travelRoom(c).units).en>=require('./ship-power').demand(ship);}
 // A regional strip is one physical site, displayed on its parent surface hex.
 function landingSite(world,hex){
@@ -59,7 +76,13 @@ function command(c,b,auth){
  if(b.kind==='planetType'){
   if(!terrain.types.includes(b.terrain))throw Error('Choose a planet type.');
   if(b.size!==undefined&&!Object.hasOwn(terrain.sizes,b.size))throw Error('Choose a planet size.');
+  if(b.hexDistanceMetres!==undefined){
+   const metres=b.hexDistanceMetres===null?terrain.defaultSurfaceMetres:positiveDistance(b.hexDistanceMetres);
+   for(const [key,r] of Object.entries(world.regions))checkRegionDistance(r.hexDistanceMetres,world.hexes[key]?.hexDistanceMetres??metres);
+  }
   if(b.size&&b.size!==size)require('./planet-grid-migration').changeSize(c,map,star,planet,b.size,b.confirmResize===true);
+  if(b.hexDistanceMetres===null)delete surface(star,planet).hexDistanceMetres;
+  else if(b.hexDistanceMetres!==undefined)surface(star,planet).hexDistanceMetres=b.hexDistanceMetres;
   if(b.description!==undefined)surface(star,planet).description=text(b.description);
   if(b.name!==undefined){const old=planet.name;planet.name=text(b.name,80)||'Unnamed Planet';for(const p of star.planets||[])if(p.name===old)p.name=planet.name;}
   planet.variant=b.terrain;
@@ -102,6 +125,12 @@ function command(c,b,auth){
  }
  if(b.kind==='planetHex'){
   const key=hexKey(b.hex,region,size),old=chart.hexes[key]||{},next={...old};
+  if(b.hexDistanceMetres!==undefined){
+   if(region)throw Error('Set the distance for all hexes in this Region in Edit Region.');
+   const metres=b.hexDistanceMetres===null?null:positiveDistance(b.hexDistanceMetres);
+   checkRegionDistance(world.regions[key]?.hexDistanceMetres,metres??world.hexDistanceMetres);
+   if(metres===null)delete next.hexDistanceMetres;else next.hexDistanceMetres=metres;
+  }
   if(b.terrain!==undefined){if(b.terrain&&!terrain.types.includes(b.terrain))throw Error('Choose a terrain type.');if(b.terrain)next.terrain=b.terrain;else delete next.terrain;}
   for(const prop of ['label','description','gmNotes'])if(b[prop]!==undefined)next[prop]=text(b[prop],prop==='label'?80:5000);
   if(b.city!==undefined)next.city=!!b.city;
@@ -114,8 +143,11 @@ function command(c,b,auth){
  }
  if(b.kind==='planetRegion'){
   if(region)throw Error('Regions cannot contain further regions.');const key=hexKey(b.hex,false,size);
+  checkRegionDistance(b.hexDistanceMetres,terrain.surfaceMetres(world,key));
   if(!world.regions[key]){if(Object.keys(world.regions).length>=terrain.count(false,size))throw Error('This planet already has a region for every hex.');world.regions[key]={name:text(b.name,80)||'New Region',seed:planet.id+'/'+key,type:terrain.terrain(world.seed,planet.variant,world.hexes,false,false,size)[Number(key)],uniform:true,hexes:{}};}
   else if(b.name!==undefined)world.regions[key].name=text(b.name,80)||'Region';
+  if(b.hexDistanceMetres===null)delete world.regions[key].hexDistanceMetres;
+  else if(b.hexDistanceMetres!==undefined)world.regions[key].hexDistanceMetres=b.hexDistanceMetres;
  }
  if(b.kind==='planetStart'||b.kind==='planetMoveParty'){
   if(combatActive)throw Error('End the encounter before relocating the party.');
@@ -154,7 +186,7 @@ function project(s,gm){
    world.hexes=clean(world.hexes);
    for(const [key,r]of Object.entries(world.regions||{})){
     // Send the active region only; all other regions are small directory entries.
-    if(s.party?.planetId===id&&s.party?.regionId===key)r.hexes=clean(r.hexes);
+    if([s.aboardSurface,s.party].some(p=>p?.planetId===id&&p.regionId===key))r.hexes=clean(r.hexes);
     else world.regions[key]={name:r.name};
    }
   }
@@ -162,7 +194,7 @@ function project(s,gm){
  return s;
 }
 function resetModule(s,ships=[]){
- delete s.party;delete s.partyJourney;delete s.travelRequests;delete s.viewEvent;delete s.visitedPlanets;delete s.shopArrival;delete s.surfaceReturnPolicy;
+ delete s.party;delete s.partyJourney;delete s.hoverJourneys;delete s.characterJourneys;delete s.travelRequests;delete s.viewEvent;delete s.visitedPlanets;delete s.shopArrival;delete s.surfaceReturnPolicy;
  if(s.startingSurface){
   s.party=structuredClone(s.startingSurface);s.navigation={mode:'surface',mapId:s.party.mapId,starId:s.party.starId,planetId:s.party.planetId,regionId:s.party.regionId||'',allowed:{surface:true,orbit:false,system:false,galaxy:false}};
   delete s.party.passengers;delete s.party.transport;delete s.party.shipId;
@@ -170,4 +202,4 @@ function resetModule(s,ships=[]){
   if(planet)for(const ship of ships.filter(x=>x.controlType==='pc')){s.positions[ship.id]={mapId:s.party.mapId,q:star.q,r:star.r};s.localPositions[ship.id]={surfaceHex:s.party.hex,regionId:s.party.regionId||'',regionHex:s.party.regionHex,...(s.localPositions[ship.id]||{}),mapId:s.party.mapId,starId:star.id,planetId:planet.id,q:planet.q,r:planet.r,phase:'surface'};}
  }
 }
-module.exports={command,context,surface,target,place,arrival,depart,project,resetModule,canLaunch,landingError,landingSite,sameLandingSite,normalizeWorld};
+module.exports={checkRegionDistance,command,context,surface,target,place,arrival,depart,project,resetModule,canLaunch,landingError,landingSite,sameLandingSite,normalizeWorld};

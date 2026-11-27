@@ -77,7 +77,7 @@
    button.title=entry.name?entry.name+' · '+entry.title:'No current '+entry.title.toLowerCase();
    button.setAttribute('aria-label',button.title+(entry.party?' · Party location':'')+(entry.disabled&&entry.name?' · Unavailable':''));
    if(entry.active)button.setAttribute('aria-current','page');
-   if(entry.party){const pin=document.createElementNS('http://www.w3.org/2000/svg','svg');pin.classList.add('campaign-location-pin');pin.setAttribute('viewBox','-15 -22 30 42');pin.setAttribute('aria-hidden','true');pin.innerHTML=window.SAPlanetTerrain.partyMarker(0,0);button.append(pin);}
+   if(entry.party&&current!=='surface'&&current!=='region'){const pin=document.createElementNS('http://www.w3.org/2000/svg','svg');pin.classList.add('campaign-location-pin');pin.setAttribute('viewBox','-15 -22 30 42');pin.setAttribute('aria-hidden','true');pin.innerHTML=window.SAPlanetTerrain.partyMarker(0,0);button.append(pin);}
    group.append(button);
   }
   if(c.state.role!=='gm'&&!c.host.querySelector('[data-my-location]')){const button=c.button('My Location',()=>myLocation(c));button.dataset.myLocation='';tools.append(button);}
